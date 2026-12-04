@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}YouTubeAI{% endblock %}</title>
+  <link rel="alternate" type="application/rss+xml" title="YouTubeAI RSS Feed" href="/feed.xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script>
+    (() => {
+      const saved = localStorage.getItem("youtubeai-theme");
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const isDark = saved ? saved === "dark" : prefersDark;
+      document.documentElement.classList.toggle("dark", isDark);
+      document.documentElement.style.colorScheme = isDark ? "dark" : "light";
+    })();
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    .line-clamp-2 {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    /* Crisp blue shadow highlight when clicking or focusing any link */
+    a {
+      transition: color 150ms ease, box-shadow 180ms ease, border-color 180ms ease, background-color 150ms ease;
+    }
+    a:active,
+    a:focus-visible,
+    a.link-clicked {
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.35), 0 4px 18px rgba(59, 130, 246, 0.28);
+      border-radius: 0.5rem;
+      outline: none;
+    }
+    .card-clicked {
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.55), 0 8px 26px rgba(59, 130, 246, 0.28) !important;
+      border-color: rgba(59, 130, 246, 0.7) !important;
+    }
+
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.6);
+      backdrop-filter: blur(4px);
+    }
+
+    @keyframes spin-slow {
+      to { transform: rotate(360deg); }
+    }
+    .animate-spin-sync {
+      animation: spin-slow 0.9s linear infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-[#FAFAFA] text-zinc-900 antialiased transition-colors duration-200 dark:bg-[#0A0A0B] dark:text-zinc-100">
+  <!-- Minimal Top Navigation -->
+  <header class="sticky top-0 z-30 border-b border-zinc-200/90 bg-[#FAFAFA]/90 backdrop-blur-md dark:border-zinc-800/80 dark:bg-[#0A0A0B]/90">
+    <div class="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-3 px-4 sm:px-6">
+      <!-- Wordmark -->
+      <a href="/" class="shrink-0 px-1 py-0.5 text-[17px] font-bold tracking-tight text-zinc-950 dark:text-white">
+        YouTubeAI
+      </a>
+
+      <!-- Segmented Tabs (Center) -->
+      {% set tab = active_tab|default('videos') %}
+      <nav aria-label="Feed view" class="hidden items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900 sm:inline-flex">
+        <a href="/?tab=videos" data-tab-link="videos" class="rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
+          Videos
+        </a>
+        <a href="/?tab=blogs" data-tab-link="blogs" class="rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'blogs' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
+          Blogs
+        </a>
+        <a href="/?tab=saved" data-tab-link="saved" class="inline-flex items-center gap-1.5 rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
+          <span>Saved</span>
+          <span id="saved-count-badge" class="hidden rounded-full bg-blue-500/15 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400">0</span>
+        </a>
+      </nav>
+
+      <!-- Right Controls: Search, Today's Brief, Sources, RSS, Sync, Theme Toggle -->
+      <div class="flex items-center gap-2">
+        <form method="get" action="/" class="relative hidden md:block">
+          <input type="hidden" name="tab" value="{{ tab }}" />
+          <label for="global-search" class="sr-only">Search</label>
+          <input
+            id="global-search"
+            type="search"
+            name="q"
+            value="{{ q|default('') }}"
+            placeholder="Search..."
+            class="w-44 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 transition focus:w-56 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-100 dark:placeholder-zinc-500"
+          />
+        </form>
+
+        <button
+          id="daily-brief-btn"
+          type="button"
+          title="Open Today's structured AI Brief"
+          class="hidden rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-blue-400 dark:hover:text-blue-400 sm:inline-flex"
+        >
+          Today's Brief
+        </button>
+
+        <a
+          href="/sources"
+          class="rounded-lg px-2.5 py-1.5 text-xs font-medium {% if request.url.path == '/sources' %}bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white{% endif %}"
+        >
+          Sources
+        </a>
+
+        <!-- Subtle RSS Link -->
+        <a
+          href="/feed.xml"
+          title="Subscribe via RSS (/feed.xml)"
+          aria-label="RSS Feed"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 transition hover:border-amber-500/50 hover:text-amber-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-amber-400/50 dark:hover:text-amber-400"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 11a9 9 0 0 1 9 9" />
+            <path d="M4 4a16 16 0 0 1 16 16" />
+            <circle cx="5" cy="19" r="1" fill="currentColor" />
+          </svg>
+        </a>
+
+        <!-- Sync Button -->
+        <button
+          id="sync-now-btn"
+          type="button"
+          title="Sync latest YouTube & AI blog feeds"
+          aria-label="Sync feeds"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-white"
+        >
+          <svg id="sync-icon" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+            <path d="M16 16h5v5" />
+          </svg>
+        </button>
+
+        <!-- Light / Dark Theme Toggle -->
+        <button
+          id="theme-toggle-btn"
+          type="button"
+          title="Toggle light/dark theme"
+          aria-label="Toggle theme"
+          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-white"
+        >
+          <svg class="hidden h-3.5 w-3.5 dark:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2" /><path d="M12 20v2" />
+            <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+            <path d="M2 12h2" /><path d="M20 12h2" />
+            <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+          </svg>
+          <svg class="block h-3.5 w-3.5 dark:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Tabs & Brief Trigger -->
+    <div class="flex items-center justify-between gap-2 border-t border-zinc-200/80 px-4 py-2 dark:border-zinc-800/80 sm:hidden">
+      <div class="inline-flex rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
+        <a href="/?tab=videos" data-tab-link="videos" class="rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Videos</a>
+        <a href="/?tab=blogs" data-tab-link="blogs" class="rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'blogs' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Blogs</a>
+        <a href="/?tab=saved" data-tab-link="saved" class="rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Saved</a>
+      </div>
+      <button
+        id="mobile-daily-brief-btn"
+        type="button"
+        class="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+      >
+        Brief
+      </button>
+      <form method="get" action="/" class="flex-1">
+        <input type="hidden" name="tab" value="{{ tab }}" />
+        <input type="search" name="q" value="{{ q|default('') }}" placeholder="Search..." class="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100" />
+      </form>
+    </div>
+  </header>
+
+  <!-- Live New Updates Pill (auto-revealed by background polling) -->
+  <div id="live-update-pill-wrap" class="sticky top-16 z-20 hidden justify-center px-4 pt-3">
+    <button
+      id="live-update-pill"
+      type="button"
+      class="inline-flex items-center gap-2 rounded-full border border-blue-500/40 bg-white/95 px-4 py-1.5 text-xs font-medium text-zinc-900 shadow-lg shadow-blue-500/15 backdrop-blur transition hover:border-blue-500 hover:shadow-blue-500/25 dark:bg-zinc-900/95 dark:text-zinc-100"
+    >
+      <span class="h-2 w-2 rounded-full bg-blue-500"></span>
+      <span id="live-update-text">New updates available</span>
+      <span class="font-semibold text-blue-600 dark:text-blue-400">Refresh</span>
+    </button>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="toast-banner" role="status" aria-live="polite" class="mx-auto hidden max-w-[1280px] px-4 pt-4 sm:px-6">
+    <div id="toast-inner" class="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-700 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"></div>
+  </div>
+
+  <main
+    class="mx-auto max-w-[1280px] px-4 py-6 sm:px-6"
+    {% if page_loaded_at is defined %}data-page-loaded-at="{{ page_loaded_at }}"{% endif %}
+  >
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- Full Summary Reader Dialog ("Read more") -->
+  <dialog
+    id="summary-dialog"
+    aria-labelledby="dialog-title"
+    class="m-auto w-[min(92vw,42rem)] rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-2xl dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-100"
+  >
+    <div class="flex items-start justify-between gap-4 border-b border-zinc-200/80 px-5 py-4 dark:border-zinc-800">
+      <div class="min-w-0">
+        <p id="dialog-meta" class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400"></p>
+        <h2 id="dialog-title" class="mt-0.5 text-base font-semibold leading-snug text-zinc-950 dark:text-white"></h2>
+      </div>
+      <button
+        id="dialog-close-btn"
+        type="button"
+        aria-label="Close summary"
+        class="shrink-0 rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white"
+      >
+        Close
+      </button>
+    </div>
+
+    <div id="dialog-body" class="max-h-[60vh] overflow-y-auto px-5 py-4 text-sm leading-relaxed text-zinc-700 whitespace-pre-line dark:text-zinc-200"></div>
+
+    <div class="flex items-center justify-between gap-3 border-t border-zinc-200/80 px-5 py-3.5 dark:border-zinc-800">
+      <a
+        id="dialog-open-link"
+        href="#"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="text-xs font-semibold text-blue-600 hover:text-blue-500 dark:text-blue-400 dark:hover:text-blue-300"
+      >
+        Open original &rarr;
+      </a>
+      <button
+        id="dialog-refresh-btn"
+        type="button"
+        class="rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-blue-400 dark:hover:text-blue-400"
+      >
+        Refresh summary
+      </button>
+    </div>
+  </dialog>
+
+  <!-- Structured Today's Brief Dialog (GET /api/brief, zero LLM calls) -->
+  <dialog
+    id="daily-brief-dialog"
+    aria-labelledby="brief-dialog-title"
+    class="m-auto w-[min(94vw,54rem)] rounded-2xl border border-zinc-200 bg-white p-0 text-zinc-900 shadow-2xl dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-100"
+  >
+    <div class="flex items-start justify-between gap-4 border-b border-zinc-200/80 px-5 py-4 dark:border-zinc-800">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 id="brief-dialog-title" class="text-base font-semibold text-zinc-950 dark:text-white">Today's AI Brief</h2>
+          <span id="brief-dialog-badge" class="hidden rounded-full bg-blue-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-blue-600 dark:text-blue-400"></span>
+        </div>
+        <p id="brief-dialog-meta" class="mt-0.5 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">Loading stored brief...</p>
+      </div>
+      <button
+        id="brief-dialog-close-btn"
+        type="button"
+        aria-label="Close Today's Brief"
+        class="shrink-0 rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white"
+      >
+        Close
+      </button>
+    </div>
+
+    <div id="brief-dialog-body" class="max-h-[68vh] space-y-5 overflow-y-auto px-5 py-4"></div>
+
+    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200/80 px-5 py-3 text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+      <div id="brief-dialog-distribution" class="flex flex-wrap items-center gap-1.5 font-mono"></div>
+      <span class="font-mono text-[10px] text-zinc-400 dark:text-zinc-500">Served from stored brief (0 LLM calls)</span>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

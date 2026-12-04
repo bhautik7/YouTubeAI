@@ -1,0 +1,431 @@
+{% extends "base.html" %}
+
+{% set tab = active_tab|default('videos') %}
+{% set current_days = days|default(7) %}
+{% set current_q = q|default('') %}
+{% set current_hide_seen = hide_seen|default(false) %}
+{% set topics_list = interest_topics|default(['Models', 'Agents', 'Engineering', 'Research', 'Systems']) %}
+{% set current_selected_topics = selected_topics|default([]) %}
+
+{% macro video_card(video) %}
+{% set cluster_cnt = [video.cluster_size|default(1), video.trending_sources|default(0)]|max %}
+{% set summary_blurb = video.short_summary or video.description or '' %}
+{% set primary_tag = video.tags[0] if video.tags else '' %}
+{% set raw_url = (video.url or '')|string|trim %}
+{% set safe_url = raw_url if (raw_url.lower().startswith(('http://', 'https://')) or (raw_url.startswith('/') and not raw_url.startswith('//'))) else '#' %}
+{% set raw_thumb = (video.thumbnail_url or '')|string|trim %}
+{% set safe_thumb = raw_thumb if (raw_thumb.lower().startswith(('http://', 'https://')) or (raw_thumb.startswith('/') and not raw_thumb.startswith('//'))) else '' %}
+<article
+  data-item-card="{{ video.id }}"
+  data-item-id="{{ video.id }}"
+  data-item-type="video"
+  data-title="{{ video.title|e }}"
+  data-url="{{ safe_url|e }}"
+  data-source-name="{{ video.source_name|e }}"
+  data-source-kind="{{ video.source_kind|default('youtube')|e }}"
+  data-thumbnail-url="{{ safe_thumb|e }}"
+  data-short-summary="{{ summary_blurb|e }}"
+  data-tags="{{ (video.tags|join(','))|e }}"
+  data-cluster-size="{{ cluster_cnt }}"
+  data-published-at="{{ video.published_at.isoformat() }}"
+  class="feed-card group flex flex-col overflow-hidden rounded-xl border border-zinc-200/90 bg-white transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 {% if video.is_seen %}opacity-55{% endif %}"
+>
+  <!-- 16:9 Media Container with In-Card Summary Overlay -->
+  <div class="relative aspect-video overflow-hidden bg-zinc-100 dark:bg-zinc-950">
+    <a href="{{ safe_url }}" target="_blank" rel="noopener noreferrer" class="card-link block h-full w-full">
+      {% if safe_thumb %}
+        <img
+          src="{{ safe_thumb }}"
+          alt="{{ video.title }}"
+          loading="lazy"
+          class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+        />
+      {% endif %}
+    </a>
+
+    {% if cluster_cnt >= 2 %}
+      <span class="pointer-events-none absolute left-2.5 top-2.5 rounded-full bg-zinc-950/85 px-2.5 py-0.5 font-mono text-[10px] font-medium {% if cluster_cnt >= 3 %}text-amber-300{% else %}text-zinc-200{% endif %} backdrop-blur">
+        {% if cluster_cnt >= 3 %}Trending &middot; {% endif %}{{ cluster_cnt }} sources
+      </span>
+    {% endif %}
+
+    <!-- Summary Overlay -->
+    <div
+      id="summary-overlay-{{ video.id }}"
+      class="absolute inset-0 z-10 hidden flex-col justify-between bg-white/95 p-3.5 text-zinc-800 backdrop-blur-md dark:bg-[#0D0D10]/95 dark:text-zinc-200"
+    >
+      <div class="mb-2 flex items-center justify-between gap-2 border-b border-zinc-200/80 pb-2 dark:border-zinc-800">
+        <span class="text-[11px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">Summary</span>
+        <div class="flex items-center gap-2">
+          <button type="button" data-refresh-id="{{ video.id }}" class="refresh-summary-btn text-[11px] font-medium text-zinc-500 transition hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400">Refresh</button>
+          <button type="button" data-hide-id="{{ video.id }}" class="hide-summary-btn rounded-md border border-zinc-200 px-2 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white">Hide</button>
+        </div>
+      </div>
+      <div id="summary-text-{{ video.id }}" class="flex-1 overflow-hidden text-xs leading-relaxed whitespace-pre-line">{{ video.ai_summary or '' }}</div>
+      <div class="mt-2 flex items-center justify-end border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
+        <button
+          type="button"
+          data-readmore-id="{{ video.id }}"
+          data-title="{{ video.title }}"
+          data-source="{{ video.source_name }}"
+          data-url="{{ safe_url }}"
+          class="readmore-summary-btn text-[11px] font-semibold text-blue-600 transition hover:text-blue-500 dark:text-blue-400 dark:hover:text-blue-300"
+        >
+          Read more &rarr;
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Card Footer -->
+  <div class="flex flex-1 flex-col p-4">
+    <h2 class="line-clamp-2 text-[14px] font-semibold leading-snug text-zinc-950 dark:text-zinc-50">
+      <a href="{{ safe_url }}" target="_blank" rel="noopener noreferrer" class="card-link inline-block hover:text-blue-600 dark:hover:text-blue-400">
+        {{ video.title }}
+      </a>
+    </h2>
+
+    {% if video.short_summary %}
+      <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">{{ video.short_summary }}</p>
+    {% endif %}
+
+    <div class="mt-auto flex items-center justify-between gap-2 pt-3 text-xs text-zinc-500 dark:text-zinc-400">
+      <div class="flex min-w-0 items-center gap-1.5">
+        <span class="truncate font-medium text-zinc-700 dark:text-zinc-300">{{ video.source_name }}</span>
+        <span aria-hidden="true">&middot;</span>
+        <time class="relative-time shrink-0 font-mono text-[11px]" datetime="{{ video.published_at.isoformat() }}">
+          {{ video.published_at.strftime('%b %d') }}
+        </time>
+        {% if primary_tag %}
+          <span class="hidden shrink-0 rounded-full border border-zinc-200 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:border-zinc-800 dark:text-zinc-400 sm:inline-block">{{ primary_tag }}</span>
+        {% endif %}
+      </div>
+
+      <div class="flex shrink-0 items-center gap-2">
+        <button type="button" data-bookmark-id="{{ video.id }}" data-bookmarked="{{ 'true' if video.is_bookmarked else 'false' }}" title="Save for later" class="bookmark-btn transition {% if video.is_bookmarked %}text-blue-600 dark:text-blue-400{% else %}text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-200{% endif %}">
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="{{ 'currentColor' if video.is_bookmarked else 'none' }}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" /></svg>
+        </button>
+
+        <button type="button" data-seen-id="{{ video.id }}" data-seen="{{ 'true' if video.is_seen else 'false' }}" title="Mark as watched" class="seen-btn transition {% if video.is_seen %}text-emerald-600 dark:text-emerald-400{% else %}text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-200{% endif %}">
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+        </button>
+
+        <button type="button" data-not-interested-id="{{ video.id }}" data-source-name="{{ video.source_name|e }}" data-primary-tag="{{ primary_tag|e }}" title="Not interested" aria-label="Not interested" class="not-interested-btn text-zinc-400 transition hover:text-rose-600 dark:text-zinc-500 dark:hover:text-rose-400">
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+        </button>
+
+        <button type="button" data-summarize-id="{{ video.id }}" data-kind="video" class="summarize-btn text-[11px] font-medium text-zinc-500 transition hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400">Summarize</button>
+      </div>
+    </div>
+  </div>
+</article>
+{% endmacro %}
+
+{% macro blog_card(post) %}
+{% set cluster_cnt = [post.cluster_size|default(1), post.trending_sources|default(0)]|max %}
+{% set summary_blurb = post.short_summary or post.description or '' %}
+{% set primary_tag = post.tags[0] if post.tags else '' %}
+{% set raw_url = (post.url or '')|string|trim %}
+{% set safe_url = raw_url if (raw_url.lower().startswith(('http://', 'https://')) or (raw_url.startswith('/') and not raw_url.startswith('//'))) else '#' %}
+<article
+  data-item-card="{{ post.id }}"
+  data-item-id="{{ post.id }}"
+  data-item-type="blog"
+  data-title="{{ post.title|e }}"
+  data-url="{{ safe_url|e }}"
+  data-source-name="{{ post.source_name|e }}"
+  data-source-kind="{{ post.source_kind|default('blog')|e }}"
+  data-thumbnail-url=""
+  data-short-summary="{{ summary_blurb|e }}"
+  data-tags="{{ (post.tags|join(','))|e }}"
+  data-cluster-size="{{ cluster_cnt }}"
+  data-published-at="{{ post.published_at.isoformat() }}"
+  class="feed-card flex flex-col rounded-xl border border-zinc-200/90 bg-white p-4 transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 {% if post.is_seen %}opacity-55{% endif %}"
+>
+  <div class="mb-1.5 flex items-center justify-between gap-2">
+    <div class="flex min-w-0 items-center gap-2">
+      <span class="truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{{ post.source_name }}</span>
+      {% if cluster_cnt >= 2 %}
+        <span class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium {% if cluster_cnt >= 3 %}bg-amber-500/15 text-amber-700 dark:text-amber-300{% else %}bg-zinc-500/10 text-zinc-600 dark:text-zinc-300{% endif %}">
+          {% if cluster_cnt >= 3 %}Trending &middot; {% endif %}{{ cluster_cnt }} sources
+        </span>
+      {% endif %}
+      {% if primary_tag %}
+        <span class="shrink-0 rounded-full border border-zinc-200 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:border-zinc-800 dark:text-zinc-400">{{ primary_tag }}</span>
+      {% endif %}
+    </div>
+    <time class="relative-time shrink-0 font-mono text-[11px] text-zinc-400 dark:text-zinc-500" datetime="{{ post.published_at.isoformat() }}">
+      {{ post.published_at.strftime('%b %d') }}
+    </time>
+  </div>
+
+  <h3 class="text-[14px] font-semibold leading-snug text-zinc-950 dark:text-zinc-100">
+    <a href="{{ safe_url }}" target="_blank" rel="noopener noreferrer" class="card-link inline-block hover:text-blue-600 dark:hover:text-blue-400">
+      {{ post.title }}
+    </a>
+  </h3>
+
+  {% if summary_blurb %}
+    <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">{{ summary_blurb }}</p>
+  {% endif %}
+
+  <!-- Inline Blog Summary -->
+  <div
+    id="summary-overlay-{{ post.id }}"
+    class="mt-3 hidden rounded-lg border border-zinc-200/80 bg-zinc-50 p-3 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-zinc-300"
+  >
+    <div class="mb-1.5 flex items-center justify-between gap-2 border-b border-zinc-200/70 pb-1.5 dark:border-zinc-800">
+      <span class="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">Summary</span>
+      <div class="flex items-center gap-2">
+        <button type="button" data-refresh-id="{{ post.id }}" class="refresh-summary-btn text-[11px] font-medium text-zinc-500 hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400">Refresh</button>
+        <button type="button" data-hide-id="{{ post.id }}" class="hide-summary-btn text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white">Hide</button>
+      </div>
+    </div>
+    <div id="summary-text-{{ post.id }}" class="max-h-28 overflow-hidden leading-relaxed whitespace-pre-line">{{ post.ai_summary or '' }}</div>
+    <div class="mt-2 flex items-center justify-end border-t border-zinc-200/70 pt-1.5 dark:border-zinc-800">
+      <button
+        type="button"
+        data-readmore-id="{{ post.id }}"
+        data-title="{{ post.title }}"
+        data-source="{{ post.source_name }}"
+        data-url="{{ safe_url }}"
+        class="readmore-summary-btn text-[11px] font-semibold text-blue-600 transition hover:text-blue-500 dark:text-blue-400 dark:hover:text-blue-300"
+      >
+        Read more &rarr;
+      </button>
+    </div>
+  </div>
+
+  <div class="mt-auto flex items-center justify-end gap-2.5 pt-3">
+    <button type="button" data-bookmark-id="{{ post.id }}" data-bookmarked="{{ 'true' if post.is_bookmarked else 'false' }}" title="Save for later" class="bookmark-btn transition {% if post.is_bookmarked %}text-blue-600 dark:text-blue-400{% else %}text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-200{% endif %}">
+      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="{{ 'currentColor' if post.is_bookmarked else 'none' }}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" /></svg>
+    </button>
+
+    <button type="button" data-seen-id="{{ post.id }}" data-seen="{{ 'true' if post.is_seen else 'false' }}" title="Mark as read" class="seen-btn transition {% if post.is_seen %}text-emerald-600 dark:text-emerald-400{% else %}text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-200{% endif %}">
+      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+    </button>
+
+    <button type="button" data-not-interested-id="{{ post.id }}" data-source-name="{{ post.source_name|e }}" data-primary-tag="{{ primary_tag|e }}" title="Not interested" aria-label="Not interested" class="not-interested-btn text-zinc-400 transition hover:text-rose-600 dark:text-zinc-500 dark:hover:text-rose-400">
+      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
+    </button>
+
+    <button type="button" data-summarize-id="{{ post.id }}" data-kind="blog" class="summarize-btn text-[11px] font-medium text-zinc-500 transition hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400">Summarize</button>
+  </div>
+</article>
+{% endmacro %}
+
+{% block content %}
+<!-- Feed Controls Bar (View Mode, Time Window, Hide Seen, Ask the Feed, Interests) -->
+<div class="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 pb-3.5 dark:border-zinc-800/70">
+  <div class="flex flex-wrap items-center gap-2.5">
+    <!-- Accessible Segmented View Toggle (Cards | Compact) -->
+    <div
+      role="group"
+      aria-label="View mode"
+      class="inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-[11px] font-medium dark:border-zinc-800 dark:bg-zinc-900"
+    >
+      <button
+        id="view-mode-cards-btn"
+        type="button"
+        data-view-mode="cards"
+        aria-pressed="true"
+        class="view-mode-btn rounded-md bg-white px-2.5 py-1 text-zinc-950 shadow-sm transition dark:bg-zinc-800 dark:text-white"
+      >
+        Cards
+      </button>
+      <button
+        id="view-mode-compact-btn"
+        type="button"
+        data-view-mode="compact"
+        aria-pressed="false"
+        class="view-mode-btn rounded-md px-2.5 py-1 text-zinc-500 transition hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
+      >
+        Compact
+      </button>
+    </div>
+
+    {% if tab in ['videos', 'blogs'] %}
+      <span class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></span>
+
+      <!-- Time Switcher (24h / 3d / 7d) -->
+      <div class="inline-flex items-center gap-1 text-xs" role="group" aria-label="Time window">
+        {% for d, label in [(1, '24h'), (3, '3d'), (7, '7d')] %}
+          <button
+            type="button"
+            data-days-btn="{{ d }}"
+            aria-pressed="{{ 'true' if current_days == d else 'false' }}"
+            class="days-btn rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition {% if current_days == d %}bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950{% else %}text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100{% endif %}"
+          >
+            {{ label }}
+          </button>
+        {% endfor %}
+      </div>
+
+      <span class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></span>
+
+      <button
+        id="hide-seen-btn"
+        type="button"
+        data-hide-seen="{{ 'true' if current_hide_seen else 'false' }}"
+        aria-pressed="{{ 'true' if current_hide_seen else 'false' }}"
+        class="rounded-md px-2 py-1 text-[11px] font-medium transition {% if current_hide_seen %}bg-blue-500/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300{% else %}text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100{% endif %}"
+      >
+        {% if current_hide_seen %}Hiding seen{% else %}Hide seen{% endif %}
+      </button>
+    {% endif %}
+
+    <span class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></span>
+
+    <!-- Ask the Feed Drawer Toggle -->
+    <button
+      id="ask-feed-toggle-btn"
+      type="button"
+      aria-expanded="false"
+      aria-controls="ask-feed-panel"
+      class="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:border-blue-500 hover:bg-blue-500/15 dark:border-blue-400/30 dark:bg-blue-500/15 dark:text-blue-300"
+    >
+      <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+      </svg>
+      <span>Ask the Feed</span>
+    </button>
+  </div>
+
+  <!-- User Interest Picker & Dynamic Status -->
+  <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Your interests">
+    {% if tab in ['videos', 'blogs'] %}
+      {% for topic in topics_list %}
+        {% set is_selected = topic in current_selected_topics %}
+        <button
+          type="button"
+          data-topic-btn="{{ topic }}"
+          aria-pressed="{{ 'true' if is_selected else 'false' }}"
+          class="topic-btn rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition {% if is_selected %}border-blue-500 bg-blue-500/10 text-blue-600 dark:border-blue-400 dark:bg-blue-500/15 dark:text-blue-300{% else %}border-zinc-200/90 text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200{% endif %}"
+        >
+          {{ topic }}
+        </button>
+      {% endfor %}
+      <button
+        id="clear-topics-btn"
+        type="button"
+        class="{% if not current_selected_topics %}hidden {% endif %}ml-1 text-[11px] text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
+      >
+        Clear
+      </button>
+    {% endif %}
+
+    <span id="feed-count-label" class="ml-1 font-mono text-[11px] text-zinc-400 dark:text-zinc-500"></span>
+    <button
+      id="reset-not-interested-btn"
+      type="button"
+      class="hidden rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+    ></button>
+  </div>
+</div>
+
+<!-- Ask the Feed Panel (POST /api/ask with Verified Citations & 429 Handling) -->
+<section
+  id="ask-feed-panel"
+  aria-labelledby="ask-feed-heading"
+  class="mb-6 hidden rounded-xl border border-zinc-200/90 bg-white p-4 shadow-sm dark:border-zinc-800/80 dark:bg-[#111113]"
+>
+  <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 id="ask-feed-heading" class="text-sm font-semibold text-zinc-950 dark:text-white">Ask the Feed</h2>
+      <p class="text-[11px] text-zinc-500 dark:text-zinc-400">Hybrid semantic + full-text answers grounded strictly in retrieved feed items.</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <span id="ask-quota-badge" class="hidden rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"></span>
+      <button
+        id="ask-feed-close-btn"
+        type="button"
+        aria-label="Close Ask the Feed"
+        class="rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-500 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-white"
+      >
+        Close
+      </button>
+    </div>
+  </div>
+
+  <form id="ask-feed-form" class="flex flex-col gap-2 sm:flex-row">
+    <label for="ask-question-input" class="sr-only">Ask a question about recent AI news</label>
+    <input
+      id="ask-question-input"
+      type="text"
+      name="question"
+      minlength="3"
+      maxlength="500"
+      required
+      placeholder="Ask about recent AI releases, papers, or benchmarks (e.g., What changed in vLLM or Claude Code?)..."
+      class="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-900 placeholder-zinc-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder-zinc-500 dark:focus:bg-zinc-900"
+    />
+    <button
+      id="ask-submit-btn"
+      type="submit"
+      class="shrink-0 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-500 disabled:opacity-50"
+    >
+      Ask
+    </button>
+  </form>
+
+  <div
+    id="ask-error-banner"
+    role="alert"
+    class="mt-3 hidden rounded-lg border border-rose-500/40 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+  ></div>
+
+  <div id="ask-result-box" class="mt-4 hidden space-y-3 border-t border-zinc-200/80 pt-3.5 dark:border-zinc-800">
+    <div id="ask-answer-text" class="text-xs leading-relaxed text-zinc-800 whitespace-pre-line dark:text-zinc-200"></div>
+    <div id="ask-citations-wrap" class="hidden">
+      <p class="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">Verified Citations</p>
+      <div id="ask-citations-list" class="flex flex-wrap gap-2"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Feed Root -->
+<section
+  id="feed-root"
+  aria-label="{% if tab == 'videos' %}Videos{% elif tab == 'blogs' %}AI Wire{% else %}Saved items{% endif %}"
+  data-active-tab="{{ tab }}"
+  data-days="{{ current_days }}"
+  data-q="{{ current_q|e }}"
+>
+  <div
+    id="feed-list"
+    class="{% if tab == 'videos' %}grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3{% else %}grid grid-cols-1 items-start gap-4 md:grid-cols-2{% endif %}"
+  >
+    {% if tab == 'videos' %}
+      {% for video in videos %}
+        {{ video_card(video) }}
+      {% endfor %}
+    {% elif tab == 'blogs' %}
+      {% for post in blogs %}
+        {{ blog_card(post) }}
+      {% endfor %}
+    {% else %}
+      {% for video in videos %}
+        {{ video_card(video) }}
+      {% endfor %}
+      {% for post in blogs %}
+        {{ blog_card(post) }}
+      {% endfor %}
+    {% endif %}
+  </div>
+
+  <div
+    id="feed-empty-state"
+    class="{% if (tab == 'videos' and videos) or (tab == 'blogs' and blogs) or (tab == 'saved' and (videos or blogs)) %}hidden {% endif %}rounded-xl border border-dashed border-zinc-300 bg-white p-10 text-center dark:border-zinc-800 dark:bg-[#111113]"
+  >
+    <p id="feed-empty-text" class="text-sm text-zinc-600 dark:text-zinc-400">
+      {% if tab == 'videos' %}
+        No videos match this filter. Try switching to 7d or clicking Sync.
+      {% elif tab == 'blogs' %}
+        No AI wire posts match this filter yet. Click Sync to fetch the latest updates.
+      {% else %}
+        No saved items yet. Click the bookmark icon on any card or row to save it locally.
+      {% endif %}
+    </p>
+  </div>
+</section>
+{% endblock %}

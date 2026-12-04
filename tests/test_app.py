@@ -1,0 +1,506 @@
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import httpx
+
+from app.config import get_settings
+from app.models import DailyBrief, FeedItem, RankedFeedCache, Source
+from app.schemas import EmailSendResult, SyncResult
+from app.services.fetcher import detect_trending_sources, is_ai_relevant, is_youtube_short, parse_feed_xml
+from app.services.rss import render_rss_feed
+
+
+def test_health_and_default_seeding(client):
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+
+    yt_resp = client.get("/api/sources?source_type=youtube")
+    assert yt_resp.status_code == 200
+    assert len(yt_resp.json()) == 20
+    assert all(src["source_kind"] == "youtube" for src in yt_resp.json())
+
+    blog_resp = client.get("/api/sources?source_type=blog")
+    assert blog_resp.status_code == 200
+    blog_sources = blog_resp.json()
+    assert len(blog_sources) >= 20
+    kinds = {src["source_kind"] for src in blog_sources}
+    assert {"blog", "github_release", "hacker_news", "arxiv", "github_trending"}.issubset(kinds)
+
+
+def test_parse_youtube_atom_feed():
+    sample_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015"
+          xmlns:media="http://search.yahoo.com/mrss/"
+          xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>yt:video:abc123XYZ</id>
+        <yt:videoId>abc123XYZ</yt:videoId>
+        <title>Building Agentic RAG with Gemini and Claude</title>
+        <link rel="alternate" href="https://www.youtube.com/watch?v=abc123XYZ"/>
+        <author><name>AI Explained</name></author>
+        <published>2026-12-01T12:00:00+00:00</published>
+        <media:group>
+          <media:thumbnail url="https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"/>
+          <media:description>Deep dive into LLM agents and reasoning systems.</media:description>
+        </media:group>
+      </entry>
+    </feed>
+    """
+    src = Source(
+        name="AI Explained",
+        source_type="youtube",
+        source_kind="youtube",
+        category="Model Analysis",
+        channel_id="UCNJ1Ymd5yFuUPtn21xtRbbw",
+        feed_url="https://www.youtube.com/feeds/videos.xml?channel_id=UCNJ1Ymd5yFuUPtn21xtRbbw",
+    )
+    items = parse_feed_xml(sample_xml, src)
+    assert len(items) == 1
+    assert items[0]["external_id"] == "yt:abc123XYZ"
+    assert items[0]["item_type"] == "video"
+    assert items[0]["has_pubdate"] is True
+    assert items[0]["thumbnail_url"] == "https://i.ytimg.com/vi/abc123XYZ/hqdefault.jpg"
+    assert "Models" in items[0]["tags"]
+    assert "Agents" in items[0]["tags"]
+
+
+def test_shorts_and_offtopic_filtering():
+    assert is_youtube_short("https://www.youtube.com/shorts/xyz123", "Quick clip", "") is True
+    assert is_youtube_short("https://www.youtube.com/watch?v=abc", "AI News #shorts", "") is True
+    assert is_youtube_short("https://www.youtube.com/watch?v=abc", "Full AI Video", "") is False
+
+    # Mixed-topic channel requires AI keyword
+    assert is_ai_relevant("GeForce RTX Gaming Trailer", "Play the latest game", "NVIDIA") is False
+    assert is_ai_relevant("Nemotron 3.5 Speech Model on CUDA", "Open weights LLM", "NVIDIA") is True
+    # Pure AI channel passes directly
+    assert is_ai_relevant("Weekly Update", "New release", "OpenAI") is True
+
+
+def test_render_rss_feed_xml_valid():
+    now = datetime(2026, 12, 3, 13, 0, tzinfo=timezone.utc)
+    items = [
+        SimpleNamespace(
+            id=1,
+            external_id="blog:item-1",
+            title="Ollama & vLLM <v1.0> Release",
+            url="https://github.com/ollama/ollama/releases/tag/v1.0",
+            short_summary="Faster KV cache & quantized kernels.",
+            description="Ignored when short_summary exists",
+            tags="Systems,Models",
+            published_at=now,
+            source=SimpleNamespace(category="Systems & Infra"),
+        ),
+        SimpleNamespace(
+            id=2,
+            external_id="yt:vid-2",
+            title="Agentic Workflows Deep Dive",
+            url="https://www.youtube.com/watch?v=vid-2",
+            short_summary=None,
+            description="Tool-calling patterns for production.",
+            tags="",
+            published_at=now - timedelta(hours=2),
+            source=SimpleNamespace(category="AI Engineering"),
+        ),
+    ]
+    xml_text = render_rss_feed(items, "https://youtubeai.example.com/")
+    root = ET.fromstring(xml_text)
+    assert root.tag == "rss"
+    assert root.attrib["version"] == "2.0"
+
+    channel = root.find("channel")
+    assert channel is not None
+    rss_items = channel.findall("item")
+    assert len(rss_items) == 2
+    assert rss_items[0].findtext("title") == "Ollama & vLLM <v1.0> Release"
+    assert rss_items[0].findtext("description") == "Faster KV cache & quantized kernels."
+    assert rss_items[0].find("guid").attrib["isPermaLink"] == "false"
+    assert [c.text for c in rss_items[0].findall("category")] == ["Systems", "Models"]
+    assert rss_items[1].findtext("description") == "Tool-calling patterns for production."
+    assert [c.text for c in rss_items[1].findall("category")] == ["AI Engineering"]
+
+
+def test_last_7_days_filtering_ids_and_summarize(client, seeded_pg_session):
+    yt_source = seeded_pg_session.query(Source).filter(Source.source_type == "youtube").first()
+    now = datetime.now(timezone.utc)
+
+    recent_video = FeedItem(
+        source_id=yt_source.id,
+        external_id="yt:recent1",
+        item_type="video",
+        title="New OpenAI Reasoning Model Breakdown",
+        url="https://www.youtube.com/watch?v=recent1",
+        description="Benchmark analysis and architecture overview.",
+        tags="OpenAI,Reasoning",
+        published_at=now - timedelta(days=2),
+    )
+    old_video = FeedItem(
+        source_id=yt_source.id,
+        external_id="yt:old1",
+        item_type="video",
+        title="Old Video From Two Weeks Ago",
+        url="https://www.youtube.com/watch?v=old1",
+        description="Should be excluded from 7-day window.",
+        tags="Research",
+        published_at=now - timedelta(days=12),
+    )
+    seeded_pg_session.add_all([recent_video, old_video])
+    seeded_pg_session.commit()
+    seeded_pg_session.refresh(recent_video)
+    seeded_pg_session.refresh(old_video)
+
+    resp = client.get("/api/items?item_type=video&days=7")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data) == 1
+    assert data[0]["external_id"] == "yt:recent1"
+
+    # ?ids= fetches arbitrary items regardless of age window
+    ids_resp = client.get(f"/api/items?ids={old_video.id},{recent_video.id}")
+    assert ids_resp.status_code == 200
+    assert {item["id"] for item in ids_resp.json()} == {old_video.id, recent_video.id}
+
+    bad_ids_resp = client.get("/api/items?ids=abc")
+    assert bad_ids_resp.status_code == 400
+
+    # Test on-demand summary endpoint (uses fallback when no API key is configured)
+    sum_resp = client.post(f"/api/items/{recent_video.id}/summarize")
+    assert sum_resp.status_code == 200
+    assert sum_resp.json()["ai_summary"]
+    assert sum_resp.json()["cached"] is False
+
+    # Second call returns cached summary
+    sum_resp2 = client.post(f"/api/items/{recent_video.id}/summarize")
+    assert sum_resp2.status_code == 200
+    assert sum_resp2.json()["cached"] is True
+
+
+def test_source_crud_kind_inference_and_html_pages(client):
+    create_resp = client.post(
+        "/api/sources",
+        json={
+            "name": "Custom AI Channel",
+            "source_type": "youtube",
+            "category": "AI Agents",
+            "channel_id": "UC1234567890custom",
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()
+    assert "channel_id=UC1234567890custom" in created["feed_url"]
+    assert created["source_kind"] == "youtube"
+
+    # Auto-inferred source_kind for releases.atom, arxiv.org, hnrss.org, and regular blog
+    inferred_cases = [
+        ("Custom Release Repo", "https://github.com/org/repo/releases.atom", "github_release"),
+        ("Custom arXiv Feed", "https://rss.arxiv.org/rss/cs.CV", "arxiv"),
+        ("Custom HN Query", "https://hnrss.org/newest?q=Agent&points=100", "hacker_news"),
+        ("Custom Engineering Blog", "https://example.com/ai-blog/feed.xml", "blog"),
+    ]
+    created_ids = [created["id"]]
+    for name, feed_url, expected_kind in inferred_cases:
+        resp = client.post(
+            "/api/sources",
+            json={
+                "name": name,
+                "source_type": "blog",
+                "category": "AI Engineering",
+                "feed_url": feed_url,
+            },
+        )
+        assert resp.status_code == 201
+        body = resp.json()
+        assert body["source_kind"] == expected_kind
+        created_ids.append(body["id"])
+
+    patch_resp = client.patch(f"/api/sources/{created['id']}", json={"is_active": False})
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["is_active"] is False
+
+    for sid in created_ids:
+        del_resp = client.delete(f"/api/sources/{sid}")
+        assert del_resp.status_code == 204
+
+    assert client.get("/").status_code == 200
+    assert client.get("/sources").status_code == 200
+
+    # Verify live updates check endpoint
+    since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    check_resp = client.get("/api/updates/check", params={"since": since})
+    assert check_resp.status_code == 200
+    assert "new_count" in check_resp.json()
+
+
+def test_bookmarks_seen_trending_and_zero_llm_daily_brief(client, seeded_pg_session, monkeypatch):
+    def _forbid_llm(*args, **kwargs):
+        raise AssertionError("LLM must never be called by /api/brief")
+
+    monkeypatch.setattr("app.services.summarizer._run_llm_prompt", _forbid_llm)
+    monkeypatch.setattr("app.services.brief._run_llm_prompt", _forbid_llm)
+
+    sources = seeded_pg_session.query(Source).filter(Source.source_type == "youtube").limit(3).all()
+    now = datetime.now(timezone.utc)
+    items = []
+    for idx, src in enumerate(sources):
+        it = FeedItem(
+            source_id=src.id,
+            external_id=f"yt:trend{idx}",
+            item_type="video",
+            title=f"DeepSeek R2 Architecture Review Part {idx}",
+            url=f"https://www.youtube.com/watch?v=trend{idx}",
+            description="Open weights reasoning model benchmarks.",
+            short_summary="DeepSeek R2 introduces sparse attention improvements.",
+            tags="Models,Research",
+            published_at=now - timedelta(hours=2),
+        )
+        seeded_pg_session.add(it)
+        items.append(it)
+    seeded_pg_session.commit()
+    for it in items:
+        seeded_pg_session.refresh(it)
+
+    # 3 distinct sources share "deepseek" -> Trending
+    trending = detect_trending_sources(items)
+    assert trending[items[0].id] >= 3
+
+    # Toggle bookmark & seen
+    state_resp = client.patch(
+        f"/api/items/{items[0].id}/state",
+        json={"is_bookmarked": True, "is_seen": True},
+    )
+    assert state_resp.status_code == 200
+    assert state_resp.json()["is_bookmarked"] is True
+    assert state_resp.json()["is_seen"] is True
+
+    # Saved tab renders cleanly
+    assert client.get("/?tab=saved").status_code == 200
+
+    # Even with an empty daily_briefs table, POST /api/brief and GET /api/brief make 0 LLM calls
+    assert seeded_pg_session.query(DailyBrief).count() == 0
+    brief_resp = client.post("/api/brief")
+    assert brief_resp.status_code == 200
+    brief_json = brief_resp.json()
+    assert brief_json["item_count"] >= 1
+    assert brief_json["brief"]
+    assert brief_json["cached"] is False
+    assert brief_json["trending"]
+
+    get_brief_resp = client.get("/api/brief")
+    assert get_brief_resp.status_code == 200
+    assert get_brief_resp.json()["brief"] == brief_json["brief"]
+
+
+def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
+    # Keep only 2 active sources so sync test is fast and deterministic
+    all_sources = seeded_pg_session.query(Source).all()
+    blog_src = next(s for s in all_sources if s.source_kind == "blog")
+    gh_src = next(s for s in all_sources if s.source_kind == "github_release")
+    for s in all_sources:
+        s.is_active = s.id in {blog_src.id, gh_src.id}
+    seeded_pg_session.commit()
+
+    pub_str = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    iso_str = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+
+    blog_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>{blog_src.name}</title>
+        <item>
+          <guid>mock-blog-1</guid>
+          <title>vLLM 0.9 Distributed Inference Guide</title>
+          <link>https://example.com/vllm-09-guide</link>
+          <pubDate>{pub_str}</pubDate>
+          <description>Detailed walkthrough of paged attention and tensor parallelism for serving LLMs.</description>
+        </item>
+      </channel>
+    </rss>"""
+
+    gh_atom = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>{gh_src.name}</title>
+      <entry>
+        <id>tag:github.com,2008:Repository/1234/v0.9.0</id>
+        <title>v0.9.0 Release</title>
+        <link rel="alternate" href="https://github.com/vllm-project/vllm/releases/tag/v0.9.0"/>
+        <updated>{iso_str}</updated>
+        <content type="html">Adds FP8 quantization kernels and faster speculative decoding.</content>
+      </entry>
+    </feed>"""
+
+    class _FakeResponse:
+        def __init__(self, text: str):
+            self.text = text
+
+        def raise_for_status(self):
+            return None
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, follow_redirects=True):
+            if url == gh_src.feed_url:
+                return _FakeResponse(gh_atom)
+            return _FakeResponse(blog_rss)
+
+    monkeypatch.setattr("app.services.fetcher.httpx.AsyncClient", _FakeAsyncClient)
+
+    resp = client.post("/api/sync")
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["sources_checked"] == 2
+    assert payload["sources_succeeded"] == 2
+    assert payload["sources_failed"] == 0
+    assert payload["new_items"] == 2
+    assert payload["ranked_items"] >= 2
+    assert payload["brief_generated"] is True
+
+    assert seeded_pg_session.query(RankedFeedCache).count() >= 2
+    assert seeded_pg_session.query(DailyBrief).count() == 1
+
+
+def test_cron_sync_and_email_secret_protection(client, monkeypatch):
+    async def _fake_run_full_sync(db, **kwargs):
+        return SyncResult(
+            sources_checked=0,
+            sources_succeeded=0,
+            sources_failed=0,
+            new_items=0,
+            updated_items=0,
+            summarized_items=0,
+            errors=[],
+            short_summarized_items=0,
+            embedded_items=0,
+            pruned_items=0,
+            ranked_items=0,
+            brief_generated=True,
+        )
+
+    async def _fake_send_email(brief_obj, **kwargs):
+        return EmailSendResult(
+            sent=True,
+            provider="resend",
+            recipients=["dev@example.com"],
+            message_id="msg_123",
+            detail="Sent",
+        )
+
+    monkeypatch.setattr("app.main.run_full_sync", _fake_run_full_sync)
+    monkeypatch.setattr("app.main.send_daily_brief_email", _fake_send_email)
+
+    # 1. Both SYNC_SECRET and CRON_SECRET unset -> reject all cron endpoints
+    monkeypatch.setenv("SYNC_SECRET", "")
+    monkeypatch.setenv("CRON_SECRET", "")
+    get_settings.cache_clear()
+    try:
+        assert client.post("/api/cron/sync").status_code == 401
+        assert client.get("/api/cron/sync").status_code == 401
+        assert client.post("/api/cron/email").status_code == 401
+        assert (
+            client.post("/api/cron/sync", headers={"X-Sync-Secret": "anything"}).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/cron/email", headers={"Authorization": "Bearer anything"}
+            ).status_code
+            == 401
+        )
+
+        # 2. Configure SYNC_SECRET & CRON_SECRET -> wrong rejected, valid accepted
+        monkeypatch.setenv("SYNC_SECRET", "sync-secret-123")
+        monkeypatch.setenv("CRON_SECRET", "cron-secret-456")
+        get_settings.cache_clear()
+
+        assert client.post("/api/cron/sync").status_code == 401
+        assert client.post("/api/cron/email").status_code == 401
+        assert (
+            client.post("/api/cron/sync", headers={"X-Sync-Secret": "wrong"}).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/cron/email", headers={"Authorization": "Bearer wrong"}
+            ).status_code
+            == 401
+        )
+
+        ok_sync_hdr = client.post(
+            "/api/cron/sync", headers={"X-Sync-Secret": "sync-secret-123"}
+        )
+        assert ok_sync_hdr.status_code == 200
+        assert ok_sync_hdr.json()["brief_generated"] is True
+
+        ok_sync_bearer = client.get(
+            "/api/cron/sync", headers={"Authorization": "Bearer cron-secret-456"}
+        )
+        assert ok_sync_bearer.status_code == 200
+
+        ok_email_hdr = client.post(
+            "/api/cron/email", headers={"X-Sync-Secret": "sync-secret-123"}
+        )
+        assert ok_email_hdr.status_code == 200
+        assert ok_email_hdr.json()["sent"] is True
+
+        ok_email_bearer = client.post(
+            "/api/cron/email", headers={"Authorization": "Bearer cron-secret-456"}
+        )
+        assert ok_email_bearer.status_code == 200
+        assert ok_email_bearer.json()["message_id"] == "msg_123"
+    finally:
+        monkeypatch.delenv("SYNC_SECRET", raising=False)
+        monkeypatch.delenv("CRON_SECRET", raising=False)
+        get_settings.cache_clear()
+
+
+def test_feed_xml_endpoint(client, seeded_pg_session):
+    src = seeded_pg_session.query(Source).filter(Source.source_kind == "blog").first()
+    now = datetime.now(timezone.utc)
+    item1 = FeedItem(
+        source_id=src.id,
+        external_id="blog:rss1",
+        item_type="blog",
+        title="Reasoning Agents with Tool Use",
+        url="https://example.com/reasoning-agents",
+        short_summary="Concise 1-line summary for RSS readers.",
+        description="Full description",
+        tags="Agents,Models",
+        published_at=now - timedelta(hours=1),
+    )
+    item2 = FeedItem(
+        source_id=src.id,
+        external_id="blog:rss2",
+        item_type="blog",
+        title="CUDA Kernel Tuning Notes",
+        url="https://example.com/cuda-tuning",
+        short_summary="Optimizing FP8 matrix multiplies.",
+        description="Full CUDA description",
+        tags="Systems",
+        published_at=now - timedelta(hours=2),
+    )
+    seeded_pg_session.add_all([item1, item2])
+    seeded_pg_session.commit()
+
+    resp = client.get("/feed.xml")
+    assert resp.status_code == 200
+    assert "application/rss+xml" in resp.headers["content-type"]
+
+    root = ET.fromstring(resp.text)
+    assert root.tag == "rss"
+    titles = [el.findtext("title") for el in root.findall("./channel/item")]
+    assert "Reasoning Agents with Tool Use" in titles
+    assert "CUDA Kernel Tuning Notes" in titles
+
+    filtered = client.get("/feed.xml?tag=Systems")
+    assert filtered.status_code == 200
+    filtered_root = ET.fromstring(filtered.text)
+    filtered_titles = [el.findtext("title") for el in filtered_root.findall("./channel/item")]
+    assert filtered_titles == ["CUDA Kernel Tuning Notes"]
