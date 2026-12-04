@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -58,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
-scheduler = AsyncIOScheduler(timezone="UTC")
+scheduler = None
 
 
 async def _scheduled_sync_job() -> None:
@@ -83,7 +82,11 @@ async def lifespan(_: FastAPI):
     finally:
         db.close()
 
+    global scheduler
     if not settings.is_vercel and settings.sync_interval_minutes > 0:
+        from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
+        scheduler = AsyncIOScheduler(timezone="UTC")
         scheduler.add_job(
             _scheduled_sync_job,
             "interval",
@@ -102,7 +105,7 @@ async def lifespan(_: FastAPI):
     finally:
         if startup_task and not startup_task.done():
             startup_task.cancel()
-        if scheduler.running:
+        if scheduler is not None and scheduler.running:
             scheduler.shutdown(wait=False)
 
 

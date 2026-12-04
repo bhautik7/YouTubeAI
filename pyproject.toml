@@ -1,3 +1,26 @@
+[project]
+name = "youtubeai"
+version = "1.0.0"
+description = "Curated AI YouTube uploads, engineering blogs, daily brief, and hybrid RAG"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "sqlalchemy>=2.0.36",
+    "psycopg[binary]>=3.2.3",
+    "pgvector>=0.3.6",
+    "pydantic-settings>=2.6.0",
+    "jinja2>=3.1.4",
+    "python-multipart>=0.0.17",
+    "httpx>=0.28.0",
+    "feedparser>=6.0.11",
+    "youtube-transcript-api>=0.6.2",
+    "apscheduler>=3.10.4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3.0"]
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
