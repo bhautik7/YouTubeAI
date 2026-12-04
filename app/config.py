@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     sync_secret: str = ""
     cron_secret: str = ""  # Auto-supported by Vercel Cron
     ask_rate_limit_per_hour: int = 10
+    summarize_rate_limit_per_hour: int = 20
+    skip_startup_ddl_on_vercel: bool = True
     ask_rrf_k: int = 60
     ask_top_k: int = 8
 

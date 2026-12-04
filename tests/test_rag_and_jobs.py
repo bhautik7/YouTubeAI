@@ -243,6 +243,8 @@ def test_extract_client_ip():
             client=SimpleNamespace(host=client_host) if client_host else None,
         )
 
+    assert extract_client_ip(_make_req({"X-Vercel-Forwarded-For": "198.51.100.99", "X-Forwarded-For": "1.2.3.4"})) == "198.51.100.99"
+    assert extract_client_ip(_make_req({"X-Real-IP": "198.51.100.7", "X-Forwarded-For": "1.2.3.4"})) == "198.51.100.7"
     assert extract_client_ip(_make_req({"X-Forwarded-For": "203.0.113.5, 10.0.0.1"})) == "203.0.113.5"
     assert extract_client_ip(_make_req({"X-Real-IP": "198.51.100.7"})) == "198.51.100.7"
     assert extract_client_ip(_make_req({}, "192.0.2.9")) == "192.0.2.9"

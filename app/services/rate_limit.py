@@ -9,10 +9,11 @@ from app.models import RateLimit
 
 
 def extract_client_ip(request: Request) -> str:
-    """Extract the client IP from X-Forwarded-For, X-Real-IP, or request.client.host."""
-    forwarded_for = request.headers.get("x-forwarded-for", "")
-    if forwarded_for:
-        for part in forwarded_for.split(","):
+    """Extract client IP, preferring trusted edge headers over spoofable X-Forwarded-For."""
+    # Vercel's edge sets x-vercel-forwarded-for and x-real-ip and strips client-supplied copies.
+    vercel_ip = request.headers.get("x-vercel-forwarded-for", "")
+    if vercel_ip:
+        for part in vercel_ip.split(","):
             candidate = part.strip()
             if candidate:
                 return candidate[:64]
@@ -20,6 +21,13 @@ def extract_client_ip(request: Request) -> str:
     real_ip = request.headers.get("x-real-ip", "").strip()
     if real_ip:
         return real_ip[:64]
+
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        for part in forwarded_for.split(","):
+            candidate = part.strip()
+            if candidate:
+                return candidate[:64]
 
     if request.client and request.client.host:
         host = request.client.host.strip()

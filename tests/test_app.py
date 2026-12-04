@@ -504,3 +504,104 @@ def test_feed_xml_endpoint(client, seeded_pg_session):
     filtered_root = ET.fromstring(filtered.text)
     filtered_titles = [el.findtext("title") for el in filtered_root.findall("./channel/item")]
     assert filtered_titles == ["CUDA Kernel Tuning Notes"]
+
+
+def test_source_ssrf_protection(client):
+    blocked_urls = [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:8000/health",
+        "http://localhost:5433/",
+        "http://10.0.0.5/internal.xml",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+    ]
+    for bad_url in blocked_urls:
+        resp = client.post(
+            "/api/sources",
+            json={
+                "name": "Bad SSRF Source",
+                "source_type": "blog",
+                "category": "AI & ML",
+                "feed_url": bad_url,
+            },
+        )
+        assert resp.status_code == 400, f"Expected 400 for {bad_url}, got {resp.status_code}"
+
+
+def test_admin_endpoints_protected_when_sync_secret_set(client, seeded_pg_session, monkeypatch):
+    from app.config import get_settings
+
+    src = seeded_pg_session.query(Source).first()
+    monkeypatch.setenv("SYNC_SECRET", "prod-admin-secret")
+    get_settings.cache_clear()
+    try:
+        assert client.post("/api/sync").status_code == 401
+        assert (
+            client.post(
+                "/api/sources",
+                json={
+                    "name": "Unauthorized Source",
+                    "source_type": "blog",
+                    "feed_url": "https://example.com/rss.xml",
+                },
+            ).status_code
+            == 401
+        )
+        assert client.delete(f"/api/sources/{src.id}").status_code == 401
+
+        # With valid X-Sync-Secret header, create + delete succeeds
+        created = client.post(
+            "/api/sources",
+            headers={"X-Sync-Secret": "prod-admin-secret"},
+            json={
+                "name": "Authorized Source",
+                "source_type": "blog",
+                "feed_url": "https://authorized.example.com/rss.xml",
+            },
+        )
+        assert created.status_code == 201
+        del_resp = client.delete(
+            f"/api/sources/{created.json()['id']}",
+            headers={"X-Sync-Secret": "prod-admin-secret"},
+        )
+        assert del_resp.status_code == 204
+    finally:
+        monkeypatch.delenv("SYNC_SECRET", raising=False)
+        get_settings.cache_clear()
+
+
+def test_summarize_endpoint_rate_limited(client, seeded_pg_session, monkeypatch):
+    from app.config import get_settings
+
+    src = seeded_pg_session.query(Source).filter(Source.source_type == "youtube").first()
+    item = FeedItem(
+        source_id=src.id,
+        external_id="yt:ratelimit1",
+        item_type="video",
+        title="Rate Limit Test Video",
+        url="https://www.youtube.com/watch?v=ratelimit1",
+        description="Testing rate limit on summarize endpoint.",
+        tags="Models",
+        published_at=datetime.now(timezone.utc) - timedelta(hours=1),
+    )
+    seeded_pg_session.add(item)
+    seeded_pg_session.commit()
+    seeded_pg_session.refresh(item)
+
+    monkeypatch.setenv("SUMMARIZE_RATE_LIMIT_PER_HOUR", "2")
+    get_settings.cache_clear()
+    try:
+        hdrs = {"X-Vercel-Forwarded-For": "203.0.113.77"}
+        assert client.post(f"/api/items/{item.id}/summarize?force=true", headers=hdrs).status_code == 200
+        assert client.post(f"/api/items/{item.id}/summarize?force=true", headers=hdrs).status_code == 200
+        blocked = client.post(f"/api/items/{item.id}/summarize?force=true", headers=hdrs)
+        assert blocked.status_code == 429
+        assert "retry-after" in {k.lower() for k in blocked.headers}
+
+        # Cached read (force=false) still succeeds without burning quota
+        cached = client.post(f"/api/items/{item.id}/summarize?force=false", headers=hdrs)
+        assert cached.status_code == 200
+        assert cached.json()["cached"] is True
+    finally:
+        monkeypatch.delenv("SUMMARIZE_RATE_LIMIT_PER_HOUR", raising=False)
+        get_settings.cache_clear()

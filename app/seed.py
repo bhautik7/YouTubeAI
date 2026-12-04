@@ -46,7 +46,7 @@ TOP_20_AI_YOUTUBE_CHANNELS: list[dict] = [
     {"rank": 16, "name": "StatQuest with Josh Starmer", "channel_id": "UCtYLUTtgS3k1Fg4y5tAhLbw", "category": "ML Foundations"},
     {"rank": 17, "name": "Lex Fridman", "channel_id": "UCSHZKyawb77ixDdsGog4iWA", "category": "AI Interviews"},
     {"rank": 18, "name": "NVIDIA", "channel_id": "UCHuiy8bXnmK5nisYHUd1J5g", "category": "Systems & Infra"},
-    {"rank": 19, "name": "PyTorch", "channel_id": "UCWXI5cpTREfOGCMqucksknQ", "category": "Systems & Infra"},
+    {"rank": 19, "name": "Hugging Face", "channel_id": "UCHlNU7kIZhRgSbhHvFoy72w", "category": "Open Source AI"},
     {"rank": 20, "name": "Computerphile", "channel_id": "UC9-y-6csu5WGm29I7JiwpnA", "category": "Systems & CS"},
 ]
 
