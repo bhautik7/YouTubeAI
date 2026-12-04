@@ -11,7 +11,10 @@ from app.models import DailyBrief, FeedItem, Source
 from app.schemas import BriefItemOut, DailyBriefResponse
 from app.services.fetcher import TOPIC_KEYWORDS, is_ai_relevant, is_youtube_short
 from app.services.ranking import ItemCluster, cluster_items_by_similarity
-from app.services.summarizer import _run_llm_prompt, _strip_markdown_fences
+from app.services.llm import (
+    run_llm_prompt as _run_llm_prompt,
+    strip_markdown_fences as _strip_markdown_fences,
+)
 
 logger = logging.getLogger(__name__)
 
