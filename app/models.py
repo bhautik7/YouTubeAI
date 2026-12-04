@@ -161,7 +161,7 @@ class RateLimit(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
     endpoint: Mapped[str] = mapped_column(String(100), nullable=False, default="ask")
-    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     request_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 

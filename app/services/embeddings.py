@@ -42,8 +42,12 @@ async def embed_texts_batch(
     model_name = settings.embedding_model
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model_name}:batchEmbedContents?key={api_key}"
+        f"{model_name}:batchEmbedContents"
     )
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
 
     results: list[list[float] | None] = [None] * len(texts)
     non_empty = [(idx, txt.strip()) for idx, txt in enumerate(texts) if (txt or "").strip()]
@@ -64,7 +68,7 @@ async def embed_texts_batch(
                 ]
             }
             try:
-                resp = await client.post(url, json=payload)
+                resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
             except Exception as exc:
@@ -100,8 +104,12 @@ async def embed_query(
     model_name = settings.embedding_model
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model_name}:embedContent?key={api_key}"
+        f"{model_name}:embedContent"
     )
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
     payload = {
         "model": f"models/{model_name}",
         "content": {"parts": [{"text": clean}]},
@@ -110,7 +118,7 @@ async def embed_query(
 
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             data = resp.json()
     except Exception as exc:

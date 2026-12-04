@@ -79,6 +79,7 @@ def _ensure_pg_schema(conn: Connection) -> None:
         "CREATE INDEX IF NOT EXISTS ix_feed_items_search_tsv_gin ON feed_items USING gin (search_tsv)",
         "CREATE INDEX IF NOT EXISTS ix_feed_items_source_published ON feed_items (source_id, published_at DESC)",
         "CREATE INDEX IF NOT EXISTS ix_sources_source_kind ON sources (source_kind)",
+        "CREATE INDEX IF NOT EXISTS ix_rate_limits_window_start ON rate_limits (window_start)",
     ]
     for stmt in index_statements:
         conn.execute(text(stmt))

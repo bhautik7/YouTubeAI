@@ -100,7 +100,6 @@ async def run_full_sync(
             short_summarized_items = await backfill_missing_short_summaries(
                 db,
                 limit=short_limit,
-                item_ids=fetch_stats.new_item_ids or None,
             )
         except Exception as exc:
             db.rollback()

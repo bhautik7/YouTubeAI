@@ -374,6 +374,8 @@ def test_batched_short_summary_empty_guard_and_partial_retry(monkeypatch):
 
 def test_embed_texts_batch_sends_768_dim_and_l2_normalizes(monkeypatch):
     captured_payloads: list[dict] = []
+    captured_urls: list[str] = []
+    captured_headers: list[dict] = []
 
     class _FakeResp:
         def raise_for_status(self):
@@ -398,7 +400,9 @@ def test_embed_texts_batch_sends_768_dim_and_l2_normalizes(monkeypatch):
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-        async def post(self, url, json=None):
+        async def post(self, url, headers=None, json=None):
+            captured_urls.append(url)
+            captured_headers.append(headers or {})
             captured_payloads.append(json)
             return _FakeResp()
 
@@ -406,7 +410,7 @@ def test_embed_texts_batch_sends_768_dim_and_l2_normalizes(monkeypatch):
 
     settings = Settings(
         _env_file=None,
-        database_url="postgresql://postgres:postgres@localhost:5432/youtubeai_test",
+        database_url="postgresql://postgres:postgres@localhost:5433/youtubeai_test",
         gemini_api_key="fake-key",
         embedding_dimensions=768,
         embedding_model="gemini-embedding-001",
@@ -415,6 +419,8 @@ def test_embed_texts_batch_sends_768_dim_and_l2_normalizes(monkeypatch):
     vectors = asyncio.run(embed_texts_batch(["first text", "second text"], settings_override=settings))
     assert len(vectors) == 2
     assert len(captured_payloads) == 1
+    assert "key=" not in captured_urls[0]
+    assert captured_headers[0].get("x-goog-api-key") == "fake-key"
     reqs = captured_payloads[0]["requests"]
     assert len(reqs) == 2
     assert all(r["outputDimensionality"] == 768 for r in reqs)

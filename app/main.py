@@ -1,9 +1,11 @@
 import asyncio
 import hmac
+import ipaddress
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
@@ -73,14 +75,17 @@ async def _scheduled_sync_job() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings = get_settings()
-    init_db()
+    item_count = 0
 
-    db = SessionLocal()
-    try:
-        seed_default_sources(db)
-        item_count = db.query(func.count(FeedItem.id)).scalar() or 0
-    finally:
-        db.close()
+    # Skip schema DDL and seeding on Vercel cold starts; GitHub Actions sync manages schema.
+    if not (settings.is_vercel and settings.skip_startup_ddl_on_vercel):
+        init_db()
+        db = SessionLocal()
+        try:
+            seed_default_sources(db)
+            item_count = db.query(func.count(FeedItem.id)).scalar() or 0
+        finally:
+            db.close()
 
     global scheduler
     if not settings.is_vercel and settings.sync_interval_minutes > 0:
@@ -147,6 +152,58 @@ def _verify_cron_secret(request: Request) -> None:
         for secret in allowed
     ):
         raise HTTPException(status_code=401, detail="Unauthorized cron request")
+
+
+def _verify_admin_access(request: Request) -> None:
+    """Require SYNC_SECRET / CRON_SECRET on mutating endpoints when configured in production."""
+    settings = get_settings()
+    if (settings.sync_secret or "").strip() or (settings.cron_secret or "").strip():
+        _verify_cron_secret(request)
+
+
+_BLOCKED_HOSTNAMES: set[str] = {
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata",
+    "169.254.169.254",
+}
+
+
+def _validate_public_http_url(url: str, field_name: str = "feed_url") -> str:
+    """Reject non-HTTP(S) schemes and private/loopback/metadata hosts to prevent SSRF."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} must be a valid http:// or https:// URL.",
+        )
+
+    host = parsed.hostname.lower().rstrip(".")
+    if host in _BLOCKED_HOSTNAMES or host.endswith((".local", ".internal", ".localhost")):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} cannot target local or internal hosts.",
+        )
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return url
+
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{field_name} cannot target private or loopback IP addresses.",
+        )
+    return url
 
 
 def _parse_ids_param(ids: str | None) -> list[int]:
@@ -512,17 +569,6 @@ def dashboard_page(
         t.strip() for t in topics.split(",") if t.strip() in INTEREST_TOPICS
     ]
 
-    recent_48h = (
-        db.query(FeedItem)
-        .join(Source)
-        .filter(
-            Source.is_active.is_(True),
-            FeedItem.published_at >= now - timedelta(hours=48),
-        )
-        .all()
-    )
-    trending_map = detect_trending_sources(recent_48h)
-
     def _query_items(item_type: str, cutoff: datetime, limit: int, max_per_channel: int | None) -> list[FeedItemOut]:
         query = (
             db.query(FeedItem)
@@ -588,7 +634,6 @@ def dashboard_page(
         return [
             _serialize_item(
                 r,
-                trending_sources=trending_map.get(r.id, 0),
                 cluster_size=cluster_sizes.get(r.id, 1),
             )
             for r in selected
@@ -617,12 +662,12 @@ def dashboard_page(
         saved_rows = saved_query.order_by(FeedItem.published_at.desc()).limit(100).all()
         cluster_sizes = _cluster_size_map(db, [r.id for r in saved_rows])
         videos = [
-            _serialize_item(r, trending_map.get(r.id, 0), cluster_sizes.get(r.id, 1))
+            _serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
             for r in saved_rows
             if r.item_type == "video"
         ]
         blogs = [
-            _serialize_item(r, trending_map.get(r.id, 0), cluster_sizes.get(r.id, 1))
+            _serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
             for r in saved_rows
             if r.item_type == "blog"
         ]
@@ -633,6 +678,7 @@ def dashboard_page(
 
     ranked_models = _query_ranked_items(
         db,
+        item_type="video" if tab == "videos" else ("blog" if tab == "blogs" else None),
         days=max(days, 14) if days == 7 else days,
         tag=tag or None,
         q=q.strip() or None,
@@ -640,13 +686,11 @@ def dashboard_page(
     )
     ranked_items = [r.model_dump(mode="json") for r in ranked_models]
     brief = get_stored_daily_brief(db)
-    stats = _compute_stats(db)
 
     return templates.TemplateResponse(
         request=request,
         name="index.html",
         context={
-            "stats": stats,
             "videos": videos,
             "blogs": blogs,
             "ranked_items": ranked_items,
@@ -855,10 +899,12 @@ def list_ranked_feed(
 
 @app.post("/api/sync", response_model=SyncResult)
 async def trigger_sync(
+    request: Request,
     source_type: str | None = Query(default=None, pattern="^(youtube|blog)$"),
     auto_summarize: bool | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
+    _verify_admin_access(request)
     return await run_full_sync(
         db,
         source_type=source_type,
@@ -895,6 +941,7 @@ async def cron_email(
 
 @app.post("/api/items/{item_id}/summarize", response_model=SummaryResponse)
 async def summarize_item(
+    request: Request,
     item_id: int,
     force: bool = Query(default=False),
     db: Session = Depends(get_db),
@@ -914,6 +961,22 @@ async def summarize_item(
             ai_summary=item.ai_summary,
             provider="cached",
             cached=True,
+        )
+
+    settings = get_settings()
+    client_ip = extract_client_ip(request)
+    limit = settings.summarize_rate_limit_per_hour
+    allowed, _count, retry_after = check_and_increment_rate_limit(
+        db,
+        ip_address=client_ip,
+        endpoint="summarize",
+        limit=limit,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded ({limit} summaries per hour). Try again later.",
+            headers={"Retry-After": str(retry_after)},
         )
 
     video_id = (
@@ -941,10 +1004,12 @@ async def summarize_item(
 
 @app.patch("/api/items/{item_id}/state", response_model=FeedItemOut)
 def update_item_state(
+    request: Request,
     item_id: int,
     payload: ItemStateUpdate,
     db: Session = Depends(get_db),
 ):
+    _verify_admin_access(request)
     item = (
         db.query(FeedItem)
         .options(joinedload(FeedItem.source))
@@ -1020,7 +1085,12 @@ def list_sources(
 
 
 @app.post("/api/sources", response_model=SourceOut, status_code=201)
-def create_source(payload: SourceCreate, db: Session = Depends(get_db)):
+def create_source(
+    request: Request,
+    payload: SourceCreate,
+    db: Session = Depends(get_db),
+):
+    _verify_admin_access(request)
     feed_url = (payload.feed_url or "").strip()
     site_url = (payload.site_url or "").strip() or None
     channel_id = (payload.channel_id or "").strip() or None
@@ -1040,6 +1110,10 @@ def create_source(payload: SourceCreate, db: Session = Depends(get_db)):
             status_code=400,
             detail="feed_url is required for blog sources.",
         )
+
+    feed_url = _validate_public_http_url(feed_url, "feed_url")
+    if site_url:
+        site_url = _validate_public_http_url(site_url, "site_url")
 
     existing = db.query(Source).filter(Source.feed_url == feed_url).first()
     if existing:
@@ -1069,7 +1143,13 @@ def create_source(payload: SourceCreate, db: Session = Depends(get_db)):
 
 
 @app.patch("/api/sources/{source_id}", response_model=SourceOut)
-def update_source(source_id: int, payload: SourceUpdate, db: Session = Depends(get_db)):
+def update_source(
+    request: Request,
+    source_id: int,
+    payload: SourceUpdate,
+    db: Session = Depends(get_db),
+):
+    _verify_admin_access(request)
     src = db.query(Source).filter(Source.id == source_id).first()
     if not src:
         raise HTTPException(status_code=404, detail="Source not found")
@@ -1089,7 +1169,12 @@ def update_source(source_id: int, payload: SourceUpdate, db: Session = Depends(g
 
 
 @app.delete("/api/sources/{source_id}", status_code=204)
-def delete_source(source_id: int, db: Session = Depends(get_db)):
+def delete_source(
+    request: Request,
+    source_id: int,
+    db: Session = Depends(get_db),
+):
+    _verify_admin_access(request)
     src = db.query(Source).filter(Source.id == source_id).first()
     if not src:
         raise HTTPException(status_code=404, detail="Source not found")
