@@ -1443,8 +1443,67 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 8. Manual Sync Button
+  // 8. Admin Auth Helper & Manual Sync Button
   // ---------------------------------------------------------------------------
+  const ADMIN_SECRET_STORAGE_KEY = "youtubeai_admin_secret";
+
+  function getStoredAdminSecret() {
+    try {
+      return (localStorage.getItem(ADMIN_SECRET_STORAGE_KEY) || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
+  function setStoredAdminSecret(secret) {
+    try {
+      if (secret) {
+        localStorage.setItem(ADMIN_SECRET_STORAGE_KEY, secret);
+      } else {
+        localStorage.removeItem(ADMIN_SECRET_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors (private mode / quota)
+    }
+  }
+
+  async function adminFetch(url, options = {}) {
+    const buildInit = (secret) => {
+      const headers = new Headers(options.headers || {});
+      if (secret) {
+        headers.set("X-Sync-Secret", secret);
+      }
+      return { ...options, headers };
+    };
+
+    const existingSecret = getStoredAdminSecret();
+    let res = await fetch(url, buildInit(existingSecret));
+    if (res.status !== 401) {
+      return res;
+    }
+
+    if (existingSecret) {
+      setStoredAdminSecret("");
+    }
+
+    const entered = window.prompt(
+      "This action requires your SYNC_SECRET (or CRON_SECRET). Enter it once to save in this browser:"
+    );
+    if (!entered || !entered.trim()) {
+      return res;
+    }
+
+    const trimmed = entered.trim();
+    res = await fetch(url, buildInit(trimmed));
+    if (res.status === 401) {
+      setStoredAdminSecret("");
+      return res;
+    }
+
+    setStoredAdminSecret(trimmed);
+    return res;
+  }
+
   const syncBtn = document.getElementById("sync-now-btn");
   const syncIcon = document.getElementById("sync-icon");
   if (syncBtn) {
@@ -1452,7 +1511,10 @@
       syncBtn.disabled = true;
       if (syncIcon) syncIcon.classList.add("animate-spin-sync");
       try {
-        const res = await fetch("/api/sync", { method: "POST" });
+        const res = await adminFetch("/api/sync", { method: "POST" });
+        if (res.status === 401) {
+          throw new Error("Unauthorized — enter your Vercel SYNC_SECRET / CRON_SECRET to sync.");
+        }
         if (!res.ok) throw new Error(`Sync failed (${res.status})`);
         const data = await res.json();
         showToast(
@@ -1592,7 +1654,7 @@
       }
 
       try {
-        const res = await fetch("/api/sources", {
+        const res = await adminFetch("/api/sources", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -1614,7 +1676,7 @@
       const id = btn.getAttribute("data-toggle-id");
       const currentlyActive = btn.getAttribute("data-active") === "true";
       try {
-        const res = await fetch(`/api/sources/${id}`, {
+        const res = await adminFetch(`/api/sources/${id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ is_active: !currentlyActive }),
@@ -1632,7 +1694,7 @@
       const id = btn.getAttribute("data-delete-id");
       if (!window.confirm("Remove this source and its cached items?")) return;
       try {
-        const res = await fetch(`/api/sources/${id}`, { method: "DELETE" });
+        const res = await adminFetch(`/api/sources/${id}`, { method: "DELETE" });
         if (!res.ok) throw new Error("Failed to remove source");
         window.location.reload();
       } catch (err) {
