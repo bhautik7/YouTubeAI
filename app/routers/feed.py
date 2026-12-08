@@ -28,6 +28,7 @@ from app.schemas import (
     SummaryResponse,
 )
 from app.services.brief import get_stored_daily_brief
+from app.services.ranking import deduplicate_feed_items
 from app.services.rag import answer_feed_question
 from app.services.rate_limit import check_and_increment_rate_limit, extract_client_ip
 from app.services.summarizer import summarize_text
@@ -105,7 +106,8 @@ def list_items(
             )
         )
 
-    rows = query.order_by(FeedItem.published_at.desc()).limit(limit).all()
+    rows = query.order_by(FeedItem.published_at.desc()).limit(min(limit * 2, 400)).all()
+    rows = deduplicate_feed_items(rows)[:limit]
     cluster_sizes = cluster_size_map(db, [r.id for r in rows])
     return [
         serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
