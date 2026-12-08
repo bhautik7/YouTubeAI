@@ -21,6 +21,7 @@ async def run_full_sync(
     auto_summarize: bool | None = None,
     max_short_summaries: int | None = None,
     max_embeddings: int | None = None,
+    generate_brief: bool = True,
 ) -> SyncResult:
     """Orchestrate full feed sync: fetch, prune, short summaries, embeddings, ranking cache, and Daily Brief."""
     settings = get_settings()
@@ -96,27 +97,29 @@ async def run_full_sync(
             if max_short_summaries is None
             else max_short_summaries
         )
-        try:
-            short_summarized_items = await backfill_missing_short_summaries(
-                db,
-                limit=short_limit,
-            )
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Short summary backfill failed: %s", exc)
-            errors.append(f"short_summary: {exc}")
+        if short_limit > 0:
+            try:
+                short_summarized_items = await backfill_missing_short_summaries(
+                    db,
+                    limit=short_limit,
+                )
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Short summary backfill failed: %s", exc)
+                errors.append(f"short_summary: {exc}")
 
         embed_limit = (
             settings.max_embeddings_per_sync
             if max_embeddings is None
             else max_embeddings
         )
-        try:
-            embedded_items = await backfill_missing_embeddings(db, limit=embed_limit)
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Embedding backfill failed: %s", exc)
-            errors.append(f"embeddings: {exc}")
+        if embed_limit > 0:
+            try:
+                embedded_items = await backfill_missing_embeddings(db, limit=embed_limit)
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Embedding backfill failed: %s", exc)
+                errors.append(f"embeddings: {exc}")
 
         try:
             ranked_items = rebuild_ranked_feed_cache(db)
@@ -125,13 +128,14 @@ async def run_full_sync(
             logger.warning("Ranked feed cache rebuild failed: %s", exc)
             errors.append(f"ranking: {exc}")
 
-        try:
-            await generate_and_store_daily_brief(db)
-            brief_generated = True
-        except Exception as exc:
-            db.rollback()
-            logger.warning("Daily brief generation failed: %s", exc)
-            errors.append(f"daily_brief: {exc}")
+        if generate_brief:
+            try:
+                await generate_and_store_daily_brief(db)
+                brief_generated = True
+            except Exception as exc:
+                db.rollback()
+                logger.warning("Daily brief generation failed: %s", exc)
+                errors.append(f"daily_brief: {exc}")
 
         sync_run_row = db.query(SyncRun).filter(SyncRun.id == sync_run.id).first()
         if sync_run_row is not None:

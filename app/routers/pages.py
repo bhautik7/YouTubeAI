@@ -1,0 +1,289 @@
+"""HTML dashboard, source manager, and outbound RSS 2.0 feed routes."""
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import or_
+from sqlalchemy.orm import Session, joinedload
+
+from app.database import get_db
+from app.models import FeedItem, RankedFeedCache, Source
+from app.routers.deps import (
+    cluster_size_map,
+    compute_stats,
+    query_ranked_items,
+    serialize_item,
+)
+from app.schemas import FeedItemOut
+from app.services.brief import get_stored_daily_brief
+from app.services.fetcher import (
+    INTEREST_TOPICS,
+    is_ai_relevant,
+    is_youtube_short,
+    topic_relevance_score,
+)
+from app.services.rss import render_rss_feed
+
+router = APIRouter()
+TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+@router.get("/", response_class=HTMLResponse)
+def dashboard_page(
+    request: Request,
+    tab: str = Query(default="videos", pattern="^(videos|blogs|saved)$"),
+    days: int = Query(default=7, ge=1, le=30),
+    q: str = Query(default=""),
+    topics: str = Query(default=""),
+    hide_seen: bool = Query(default=False),
+    tag: str = Query(default=""),
+    source_id: int | None = Query(default=None),
+    view_mode: str = Query(default="cards", pattern="^(cards|compact)$"),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    video_cutoff = now - timedelta(days=days)
+    blog_cutoff = now - timedelta(days=max(days, 14) if days == 7 else days)
+    selected_topics = [
+        t.strip() for t in topics.split(",") if t.strip() in INTEREST_TOPICS
+    ]
+
+    ranked_models = query_ranked_items(
+        db,
+        item_type="video" if tab == "videos" else ("blog" if tab == "blogs" else None),
+        days=max(days, 14) if days == 7 else days,
+        tag=tag or None,
+        q=q.strip() or None,
+        limit=100,
+    )
+
+    def _query_items(
+        item_type: str, cutoff: datetime, limit: int, max_per_channel: int | None
+    ) -> list[FeedItemOut]:
+        query = (
+            db.query(FeedItem)
+            .options(joinedload(FeedItem.source))
+            .join(Source)
+            .filter(
+                FeedItem.item_type == item_type,
+                FeedItem.published_at >= cutoff,
+                Source.is_active.is_(True),
+            )
+        )
+        if hide_seen:
+            query = query.filter(FeedItem.is_seen.is_(False))
+        if source_id:
+            query = query.filter(FeedItem.source_id == source_id)
+        if tag:
+            query = query.filter(FeedItem.tags.ilike(f"%{tag}%"))
+        if q.strip():
+            pattern = f"%{q.strip()}%"
+            query = query.filter(
+                or_(
+                    FeedItem.title.ilike(pattern),
+                    FeedItem.short_summary.ilike(pattern),
+                    FeedItem.description.ilike(pattern),
+                    Source.name.ilike(pattern),
+                )
+            )
+
+        rows = query.order_by(FeedItem.published_at.desc()).limit(250).all()
+
+        filtered: list[FeedItem] = []
+        for r in rows:
+            if item_type == "video" and is_youtube_short(r.url, r.title, r.description or ""):
+                continue
+            if not is_ai_relevant(r.title, r.description or "", r.source.name if r.source else ""):
+                continue
+            filtered.append(r)
+
+        if selected_topics:
+            scored = []
+            for r in filtered:
+                score = topic_relevance_score(
+                    r.title, r.description or "", r.tags or "", selected_topics
+                )
+                if score > 0:
+                    scored.append((score, r))
+            scored.sort(key=lambda pair: (pair[0], pair[1].published_at), reverse=True)
+            filtered = [r for _, r in scored]
+
+        if max_per_channel and not q.strip() and not source_id:
+            per_source_counts: dict[int, int] = {}
+            capped: list[FeedItem] = []
+            for r in filtered:
+                cnt = per_source_counts.get(r.source_id, 0)
+                if cnt >= max_per_channel:
+                    continue
+                per_source_counts[r.source_id] = cnt + 1
+                capped.append(r)
+            filtered = capped
+
+        selected = filtered[:limit]
+        cluster_sizes = cluster_size_map(db, [r.id for r in selected])
+        return [
+            serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
+            for r in selected
+        ]
+
+    videos: list[FeedItemOut] = []
+    blogs: list[FeedItemOut] = []
+
+    if tab == "saved":
+        saved_query = (
+            db.query(FeedItem)
+            .options(joinedload(FeedItem.source))
+            .join(Source)
+            .filter(FeedItem.is_bookmarked.is_(True))
+        )
+        if q.strip():
+            pattern = f"%{q.strip()}%"
+            saved_query = saved_query.filter(
+                or_(
+                    FeedItem.title.ilike(pattern),
+                    FeedItem.short_summary.ilike(pattern),
+                    FeedItem.description.ilike(pattern),
+                    Source.name.ilike(pattern),
+                )
+            )
+        saved_rows = saved_query.order_by(FeedItem.published_at.desc()).limit(100).all()
+        cluster_sizes = cluster_size_map(db, [r.id for r in saved_rows])
+        videos = [
+            serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
+            for r in saved_rows
+            if r.item_type == "video"
+        ]
+        blogs = [
+            serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
+            for r in saved_rows
+            if r.item_type == "blog"
+        ]
+    elif not source_id and not hide_seen and not selected_topics and ranked_models:
+        # Fast path: reuse cached ranked feed without scanning feed_items a second time
+        if tab == "videos":
+            videos = [
+                FeedItemOut.model_validate(r.model_dump())
+                for r in ranked_models
+                if r.item_type == "video" and r.published_at >= video_cutoff
+            ][:24]
+        else:
+            blogs = [
+                FeedItemOut.model_validate(r.model_dump())
+                for r in ranked_models
+                if r.item_type == "blog" and r.published_at >= blog_cutoff
+            ][:30]
+    elif tab == "videos":
+        videos = _query_items("video", video_cutoff, 24, max_per_channel=2)
+    else:
+        blogs = _query_items("blog", blog_cutoff, 30, max_per_channel=3)
+
+    ranked_items = [r.model_dump(mode="json") for r in ranked_models]
+    brief = get_stored_daily_brief(db)
+
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={
+            "videos": videos,
+            "blogs": blogs,
+            "ranked_items": ranked_items,
+            "brief": brief,
+            "view_mode": view_mode,
+            "active_tab": tab,
+            "days": days,
+            "q": q,
+            "hide_seen": hide_seen,
+            "interest_topics": INTEREST_TOPICS,
+            "selected_topics": selected_topics,
+            "page_loaded_at": now.isoformat(),
+        },
+    )
+
+
+@router.get("/sources", response_class=HTMLResponse)
+def sources_page(request: Request, db: Session = Depends(get_db)):
+    yt_sources = (
+        db.query(Source)
+        .filter(Source.source_type == "youtube")
+        .order_by(Source.rank.asc(), Source.name.asc())
+        .all()
+    )
+    blog_sources = (
+        db.query(Source)
+        .filter(Source.source_type == "blog")
+        .order_by(Source.rank.asc(), Source.name.asc())
+        .all()
+    )
+    stats = compute_stats(db)
+    return templates.TemplateResponse(
+        request=request,
+        name="sources.html",
+        context={
+            "stats": stats,
+            "yt_sources": yt_sources,
+            "blog_sources": blog_sources,
+        },
+    )
+
+
+@router.get("/feed.xml")
+def rss_feed(
+    request: Request,
+    tag: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Serve top 50 ranked active items as an RSS 2.0 XML feed."""
+    has_cache = db.query(RankedFeedCache.id).first() is not None
+    items: list[FeedItem] = []
+
+    if has_cache:
+        cache_query = (
+            db.query(RankedFeedCache)
+            .options(joinedload(RankedFeedCache.item).joinedload(FeedItem.source))
+            .join(FeedItem, RankedFeedCache.item_id == FeedItem.id)
+            .join(Source, FeedItem.source_id == Source.id)
+            .filter(Source.is_active.is_(True))
+        )
+        if tag and tag.strip():
+            cache_query = cache_query.filter(FeedItem.tags.ilike(f"%{tag.strip()}%"))
+        if q and q.strip():
+            pattern = f"%{q.strip()}%"
+            cache_query = cache_query.filter(
+                or_(
+                    FeedItem.title.ilike(pattern),
+                    FeedItem.short_summary.ilike(pattern),
+                    FeedItem.description.ilike(pattern),
+                    Source.name.ilike(pattern),
+                )
+            )
+        cache_rows = cache_query.order_by(RankedFeedCache.rank_position.asc()).limit(50).all()
+        items = [row.item for row in cache_rows if row.item is not None]
+    else:
+        item_query = (
+            db.query(FeedItem)
+            .options(joinedload(FeedItem.source))
+            .join(Source)
+            .filter(Source.is_active.is_(True))
+        )
+        if tag and tag.strip():
+            item_query = item_query.filter(FeedItem.tags.ilike(f"%{tag.strip()}%"))
+        if q and q.strip():
+            pattern = f"%{q.strip()}%"
+            item_query = item_query.filter(
+                or_(
+                    FeedItem.title.ilike(pattern),
+                    FeedItem.short_summary.ilike(pattern),
+                    FeedItem.description.ilike(pattern),
+                    Source.name.ilike(pattern),
+                )
+            )
+        items = item_query.order_by(FeedItem.published_at.desc()).limit(50).all()
+
+    base_url = str(request.base_url).rstrip("/")
+    xml_body = render_rss_feed(items, base_url)
+    return Response(content=xml_body, media_type="application/rss+xml; charset=utf-8")

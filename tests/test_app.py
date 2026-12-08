@@ -605,3 +605,39 @@ def test_summarize_endpoint_rate_limited(client, seeded_pg_session, monkeypatch)
     finally:
         monkeypatch.delenv("SUMMARIZE_RATE_LIMIT_PER_HOUR", raising=False)
         get_settings.cache_clear()
+
+
+def test_manual_sync_uses_quick_mode_on_vercel(client, monkeypatch):
+    from app.schemas import SyncResult
+
+    captured: list[dict] = []
+
+    async def _fake_run_full_sync(db, **kwargs):
+        captured.append(kwargs)
+        return SyncResult(
+            sources_checked=1,
+            sources_succeeded=1,
+            sources_failed=0,
+            new_items=0,
+            updated_items=0,
+            summarized_items=0,
+            errors=[],
+            short_summarized_items=0,
+            embedded_items=0,
+            pruned_items=0,
+            ranked_items=0,
+            brief_generated=False,
+        )
+
+    monkeypatch.setattr("app.main.run_full_sync", _fake_run_full_sync)
+    monkeypatch.setenv("VERCEL", "1")
+    resp = client.post("/api/sync")
+    assert resp.status_code == 200
+    assert captured[-1]["max_short_summaries"] == 0
+    assert captured[-1]["max_embeddings"] == 0
+    assert captured[-1]["generate_brief"] is False
+
+    # Explicit quick=false overrides Vercel quick default
+    resp_full = client.post("/api/sync?quick=false")
+    assert resp_full.status_code == 200
+    assert "generate_brief" not in captured[-1]

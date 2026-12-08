@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import get_settings
 from app.models import FeedItem, Source
 from app.schemas import AskResponse, CitationOut
-from app.services.summarizer import _run_llm_prompt
+from app.services.llm import run_llm_prompt as _run_llm_prompt
 
 logger = logging.getLogger(__name__)
 
