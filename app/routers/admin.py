@@ -1,5 +1,7 @@
 """Admin, cron sync/email, and source management routes."""
 
+import os
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
@@ -32,11 +34,22 @@ async def trigger_sync(
     request: Request,
     source_type: str | None = Query(default=None, pattern="^(youtube|blog)$"),
     auto_summarize: bool | None = Query(default=None),
+    quick: bool | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     import app.main as main_mod
 
     verify_admin_access(request)
+    use_quick = (os.getenv("VERCEL") == "1") if quick is None else quick
+    if use_quick:
+        return await main_mod.run_full_sync(
+            db,
+            source_type=source_type,
+            auto_summarize=False,
+            max_short_summaries=0,
+            max_embeddings=0,
+            generate_brief=False,
+        )
     return await main_mod.run_full_sync(
         db,
         source_type=source_type,
