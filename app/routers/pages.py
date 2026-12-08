@@ -25,6 +25,7 @@ from app.services.fetcher import (
     is_youtube_short,
     topic_relevance_score,
 )
+from app.services.ranking import deduplicate_feed_items
 from app.services.rss import render_rss_feed
 
 router = APIRouter()
@@ -101,6 +102,8 @@ def dashboard_page(
                 continue
             filtered.append(r)
 
+        filtered = deduplicate_feed_items(filtered)
+
         if selected_topics:
             scored = []
             for r in filtered:
@@ -150,7 +153,9 @@ def dashboard_page(
                     Source.name.ilike(pattern),
                 )
             )
-        saved_rows = saved_query.order_by(FeedItem.published_at.desc()).limit(100).all()
+        saved_rows = deduplicate_feed_items(
+            saved_query.order_by(FeedItem.published_at.desc()).limit(100).all()
+        )
         cluster_sizes = cluster_size_map(db, [r.id for r in saved_rows])
         videos = [
             serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
@@ -284,6 +289,7 @@ def rss_feed(
             )
         items = item_query.order_by(FeedItem.published_at.desc()).limit(50).all()
 
+    items = deduplicate_feed_items(items)[:50]
     base_url = str(request.base_url).rstrip("/")
     xml_body = render_rss_feed(items, base_url)
     return Response(content=xml_body, media_type="application/rss+xml; charset=utf-8")

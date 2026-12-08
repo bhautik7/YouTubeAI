@@ -641,3 +641,61 @@ def test_manual_sync_uses_quick_mode_on_vercel(client, monkeypatch):
     resp_full = client.post("/api/sync?quick=false")
     assert resp_full.status_code == 200
     assert "generate_brief" not in captured[-1]
+
+
+def test_window_deduplication_removes_duplicate_urls_and_titles(client, seeded_pg_session):
+    blog_sources = (
+        seeded_pg_session.query(Source).filter(Source.source_type == "blog").limit(2).all()
+    )
+    assert len(blog_sources) == 2
+    now = datetime.now(timezone.utc)
+
+    items = [
+        FeedItem(
+            source_id=blog_sources[0].id,
+            external_id="dedup-url-1",
+            item_type="blog",
+            title="Show HN: Quantum LLM Inference Engine",
+            url="https://example.com/quantum-llm?utm_source=hn",
+            description="Fast inference engine for open LLM weights.",
+            tags="Models",
+            published_at=now - timedelta(hours=2),
+        ),
+        FeedItem(
+            source_id=blog_sources[1].id,
+            external_id="dedup-url-2",
+            item_type="blog",
+            title="Quantum LLM Inference Engine",
+            url="https://example.com/quantum-llm?ref=blog",
+            description="Same article syndicated from another feed.",
+            tags="Models",
+            published_at=now - timedelta(hours=3),
+        ),
+        FeedItem(
+            source_id=blog_sources[1].id,
+            external_id="dedup-title-3",
+            item_type="blog",
+            title="Quantum LLM Inference Engine!",
+            url="https://mirror.example.org/quantum-llm-mirror",
+            description="Mirror post with identical normalized title.",
+            tags="Models",
+            published_at=now - timedelta(hours=4),
+        ),
+    ]
+    seeded_pg_session.add_all(items)
+    seeded_pg_session.commit()
+
+    for window_days in (1, 3, 7):
+        resp = client.get(f"/api/items?item_type=blog&days={window_days}")
+        assert resp.status_code == 200
+        matching = [
+            it for it in resp.json() if "quantum llm inference engine" in it["title"].lower()
+        ]
+        assert len(matching) == 1, f"Expected 1 deduplicated item in {window_days}d window, got {len(matching)}"
+
+        ranked_resp = client.get(f"/api/feed/ranked?item_type=blog&days={window_days}")
+        assert ranked_resp.status_code == 200
+        ranked_matching = [
+            it for it in ranked_resp.json() if "quantum llm inference engine" in it["title"].lower()
+        ]
+        assert len(ranked_matching) == 1
