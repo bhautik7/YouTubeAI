@@ -13,7 +13,11 @@ from app.config import get_settings
 from app.models import FeedItem, RankedFeedCache, Source
 from app.schemas import DashboardStats, FeedItemOut, RankedFeedItemOut, ScoreBreakdown
 from app.services.fetcher import is_ai_relevant, is_youtube_short
-from app.services.ranking import cluster_items_by_similarity, compute_item_score
+from app.services.ranking import (
+    cluster_items_by_similarity,
+    compute_item_score,
+    deduplicate_feed_items,
+)
 
 _BLOCKED_HOSTNAMES: set[str] = {
     "localhost",
@@ -272,7 +276,7 @@ def query_ranked_items(
             )
 
         if not ids or len(found_ids) == len(ids):
-            return results
+            return deduplicate_feed_items(results)
 
     # Fallback when cache is empty, or when ?ids= requested items outside the cache
     fallback_query = (
@@ -322,7 +326,7 @@ def query_ranked_items(
                 )
             )
             next_pos += 1
-        return results[:limit]
+        return deduplicate_feed_items(results)[:limit]
 
     candidates: list[FeedItem] = []
     source_map: dict[int, Source] = {}
@@ -370,7 +374,7 @@ def query_ranked_items(
                 cluster_source_names=cluster.cluster_source_names,
             )
         )
-    return results
+    return deduplicate_feed_items(results)
 
 
 def compute_stats(db: Session) -> DashboardStats:

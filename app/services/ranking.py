@@ -262,6 +262,56 @@ def _extract_title_entities(title: str) -> tuple[set[str], set[str]]:
     return meaningful, specific
 
 
+_TITLE_PREFIX_RE = re.compile(r"^(?:show\s+hn|ask\s+hn|launch\s+hn|tell\s+hn)\s*:\s*", re.IGNORECASE)
+_TITLE_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _normalize_title(title: str | None) -> str:
+    if not title:
+        return ""
+    cleaned = _TITLE_PREFIX_RE.sub("", title.strip()).lower()
+    cleaned = _TITLE_NON_ALNUM_RE.sub(" ", cleaned).strip()
+    return cleaned
+
+
+def deduplicate_feed_items(items: list) -> list:
+    """Remove duplicate feed items by id, normalized URL, normalized title, and cluster_id."""
+    seen_ids: set[int] = set()
+    seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
+    seen_clusters: set[int] = set()
+    unique: list = []
+
+    for item in items:
+        item_id = getattr(item, "id", None)
+        if item_id is not None and item_id in seen_ids:
+            continue
+
+        norm_url = _normalize_url(getattr(item, "url", None))
+        if norm_url and norm_url in seen_urls:
+            continue
+
+        norm_title = _normalize_title(getattr(item, "title", None))
+        if norm_title and len(norm_title) >= 8 and norm_title in seen_titles:
+            continue
+
+        cluster_id = getattr(item, "cluster_id", None)
+        if cluster_id is not None and cluster_id in seen_clusters:
+            continue
+
+        if item_id is not None:
+            seen_ids.add(item_id)
+        if norm_url:
+            seen_urls.add(norm_url)
+        if norm_title and len(norm_title) >= 8:
+            seen_titles.add(norm_title)
+        if cluster_id is not None:
+            seen_clusters.add(cluster_id)
+        unique.append(item)
+
+    return unique
+
+
 def _items_belong_to_same_story(
     item_a: FeedItem,
     tokens_a: tuple[set[str], set[str]],
@@ -272,6 +322,11 @@ def _items_belong_to_same_story(
     threshold: float,
 ) -> bool:
     if url_a and url_b and url_a == url_b:
+        return True
+
+    title_a = _normalize_title(getattr(item_a, "title", None))
+    title_b = _normalize_title(getattr(item_b, "title", None))
+    if title_a and title_b and len(title_a) >= 8 and title_a == title_b:
         return True
 
     emb_a = getattr(item_a, "embedding", None)

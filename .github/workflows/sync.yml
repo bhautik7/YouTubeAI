@@ -1,9 +1,9 @@
-name: Daily Feed Sync & Brief Email
+name: Feed Sync (Every 6h) & Daily Brief Email
 
 on:
   schedule:
-    # Runs daily at 13:00 UTC
-    - cron: "0 13 * * *"
+    # Runs every 6 hours: 01:00, 07:00, 13:00, 19:00 UTC (8 PM, 2 AM, 8 AM, 2 PM EST)
+    - cron: "0 1,7,13,19 * * *"
   workflow_dispatch:
 
 jobs:
@@ -38,4 +38,9 @@ jobs:
             echo "DATABASE_URL secret is not set. Add it in GitHub Repo Settings -> Secrets -> Actions."
             exit 1
           fi
-          python -m app.jobs.sync --send-email
+          UTC_HOUR="$(date -u +%H)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$UTC_HOUR" = "13" ]; then
+            python -m app.jobs.sync --send-email
+          else
+            python -m app.jobs.sync
+          fi
