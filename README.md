@@ -1,116 +1,113 @@
 # YouTubeAI
 
-Developer-focused AI feed aggregator and daily brief app — combining **Top 20 AI YouTube channels**, **AI engineering blogs**, **arXiv papers (`cs.AI`, `cs.CL`, `cs.LG`)**, **GitHub Releases (`releases.atom`)**, **Hacker News (`points >= 100`)**, and **GitHub Trending** — powered by **FastAPI, PostgreSQL + pgvector, Gemini/Groq/OpenAI, and Resend**.
+[![CI](https://github.com/bhautik7/YouTubeAI/actions/workflows/ci.yml/badge.svg)](https://github.com/bhautik7/YouTubeAI/actions/workflows/ci.yml)
+
+YouTubeAI collects AI news for developers in one ranked feed. It removes duplicates, writes a daily brief, and answers questions with links to its sources.
 
 ## Features
 
-- **PostgreSQL + pgvector Engine**: Single database engine (`pgvector/pgvector:pg16` locally in Docker, matching Neon Postgres in production) with 768-dim `gemini-embedding-001` embeddings, HNSW vector index, and generated `STORED` `tsvector` + GIN full-text search index.
-- **Expanded Curated Sources**: 20 AI YouTube channels, core AI lab/engineering blogs, arXiv (`cs.AI`, `cs.CL`, `cs.LG`), 8 core AI GitHub Releases (`releases.atom`) feeds, Hacker News (`points >= 100`), and GitHub Trending (AI).
-- **Batched Short Summaries & Compact View**: Generates 1-line `short_summary` entries from descriptions or YouTube transcripts in validated Pydantic batches, alongside on-demand 10-sentence summaries.
-- **Cached Ranking & Cosine Deduplication**: Computes and caches feed rankings after each sync (`0.5 ** (age_hours / 24)` recency decay, configurable weights, cosine similarity clustering with multi-source badges) and retains 90 days of items via automatic pruning.
-- **Balanced Stored Daily Brief**: Samples with balanced per-source-kind quotas (preventing undated feeds from crowding out dated items), groups `Trending (3+ sources)` first followed by `Models`, `Agents`, `Engineering`, `Research`, and `Systems`, stores the brief in `daily_briefs`, and serves `/api/brief` with zero LLM calls per request.
-- **Grounded Ask the Feed (`POST /api/ask`)**: Hybrid retrieval fusing pgvector cosine similarity and Postgres `ts_rank` via Reciprocal Rank Fusion (RRF), strict citation ID validation, and Postgres-backed per-IP hourly rate limiting.
-- **RSS 2.0 Output (`GET /feed.xml`)**: Exposes the top 50 ranked active items as a valid RSS 2.0 XML feed (`?tag=` and `?q=` supported).
-- **Daily Email & Automated Sync**: Runs `python -m app.jobs.sync --send-email` via GitHub Actions at `0 13 * * *` UTC, with Resend email delivery and secret-protected `/api/cron/sync` and `/api/cron/email` backup endpoints.
+- **One feed, many sources:** 20 YouTube channels, AI blogs, arXiv, GitHub releases, Hacker News and GitHub Trending.
+- **Ranking:** scores each item by age, source, engagement and how many sources cover the story.
+- **Duplicate removal:** groups similar stories with embeddings.
+- **Daily brief:** a balanced summary by topic, on the web or by email.
+- **Ask the feed:** answers from feed items, with checked citations.
+- **RSS output:** the top 50 items at `/feed.xml`.
 
----
+## How it works
 
-## Local Development (PostgreSQL + pgvector)
-
-### 1. Start PostgreSQL + pgvector in Docker
-
-```bash
-docker compose up -d db
+```mermaid
+flowchart LR
+    sources[YouTube, blogs, arXiv, GitHub, Hacker News] --> sync[Sync job]
+    sync --> ai[Summaries and embeddings]
+    ai --> db[(PostgreSQL + pgvector)]
+    db --> rank[Rank and remove duplicates]
+    rank --> brief[Daily brief]
+    rank --> web[Web feed and RSS]
+    brief --> web
+    brief --> email[Email]
+    db --> ask[Ask the feed]
+    ask --> web
 ```
 
-This starts `pgvector/pgvector:pg16` on `localhost:5432` with database `youtubeai` (`postgres:postgres`).
+The sync job runs each hour on a normal server. In production, GitHub Actions runs it each day at 13:00 UTC.
 
-### 2. Configure Environment & Run FastAPI
+## Tech stack
+
+| Part | Tools |
+| --- | --- |
+| Backend | Python 3.12, FastAPI, SQLAlchemy |
+| Database | PostgreSQL 16, pgvector, full-text search |
+| AI | Gemini, OpenAI or Groq; Gemini embeddings |
+| Frontend | Jinja2 templates, JavaScript |
+| Delivery | Docker, Vercel, Neon, GitHub Actions, Resend |
+
+## Getting started
+
+You need Docker and Python 3.11 or later.
 
 ```bash
+git clone https://github.com/bhautik7/YouTubeAI.git
+cd YouTubeAI
+docker compose up -d db          # PostgreSQL on port 5433
+
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-cp .env.example .env
-# Edit .env and set DATABASE_URL=postgresql://postgres:postgres@localhost:5432/youtubeai
-# Add GEMINI_API_KEY (for summaries, 768-dim embeddings, and Ask the Feed) and optional GROQ_API_KEY / OPENAI_API_KEY
-uvicorn app.main:app --reload
+cp .env.example .env             # add GEMINI_API_KEY for the AI features
+uvicorn app.main:app --reload    # http://localhost:8000
 ```
 
-Open [http://localhost:8000](http://localhost:8000) (or Swagger UI at [http://localhost:8000/docs](http://localhost:8000/docs)).
-
-### 3. Run the CLI Sync Job
-
-To run the full sync pipeline (fetch feeds, prune items older than 90 days, backfill `short_summary` and embeddings, rebuild `ranked_feed_cache`, generate Today's Brief) from the command line:
+To load the feed immediately, run the sync job:
 
 ```bash
 python -m app.jobs.sync
 ```
 
-Pass `--send-email` to deliver the stored Daily Brief via Resend after syncing, or `--source-type youtube|blog` to restrict to one source type:
+To run the app and database together in Docker, use `docker compose up --build`.
+
+## Configuration
+
+[`.env.example`](.env.example) lists all settings. These are the main ones:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection. Required. |
+| `LLM_PROVIDER` | `gemini`, `openai`, `groq` or `none` |
+| `GEMINI_API_KEY` | Summaries, embeddings and Ask the feed |
+| `SYNC_SECRET`, `CRON_SECRET` | Protect the scheduled sync endpoints |
+| `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_TO` | Daily brief by email |
+
+## Main endpoints
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/` | Web feed |
+| `GET` | `/api/feed/ranked` | Ranked items |
+| `GET` | `/api/brief` | Stored daily brief |
+| `POST` | `/api/ask` | Answer a question from the feed |
+| `GET` | `/feed.xml` | RSS feed |
+
+The full list is at `http://localhost:8000/docs`.
+
+## Design decisions
+
+- **One database.** PostgreSQL stores items, vectors, the search index and rate limits, so there is no separate vector store.
+- **Hybrid search.** Ask the feed combines vector and full-text results with Reciprocal Rank Fusion.
+- **Work at sync time.** Ranking and the daily brief are stored, so opening the brief makes no LLM call.
+
+## Tests
 
 ```bash
-python -m app.jobs.sync --send-email
+docker compose up -d db
+pytest
+python scripts/evaluate_5_days.py    # offline check of ranking and the daily brief
 ```
 
-### 4. Run Full Stack with Docker Compose
+The suite has 47 tests. The evaluation uses made-up feed data and makes no network calls to AI providers. CI runs both.
 
-```bash
-cp .env.example .env
-docker compose up --build
-```
+## Deployment
 
----
-
-## Key Endpoints
-
-- `GET /` — Main feed UI (cards & compact views, client-side `localStorage` personalization, Today's Brief, Ask the Feed)
-- `GET /sources` — Manage tracked YouTube channels and RSS/Atom feeds
-- `GET /feed.xml` — Top 50 ranked active items in RSS 2.0 XML format (supports `?tag=` and `?q=`)
-- `GET /api/feed/ranked` — Cached ranked and clustered items (`?ids=`, `?item_type=`, `?days=`, `?tag=`, `?q=`)
-- `GET /api/items` — Filtered feed items (`?ids=`, `?item_type=`, `?days=`, `?source_id=`, `?tag=`, `?q=`)
-- `GET /api/brief` & `POST /api/brief` — Stored Daily Brief (zero LLM calls per request)
-- `POST /api/ask` — Grounded Q&A over feed items with verified citations and per-IP rate limiting
-- `POST /api/sync` — Trigger full sync pipeline manually
-- `GET|POST /api/cron/sync` — Secret-protected sync endpoint (`Authorization: Bearer <secret>` or `X-Sync-Secret`)
-- `POST /api/cron/email` — Secret-protected Daily Brief email trigger via Resend
-
----
-
-## Cloud Deployment (Vercel + Neon + GitHub Actions)
-
-### 1. Vercel + Neon PostgreSQL
-
-1. Push this repository to GitHub and import it into [Vercel](https://vercel.com/new) (`vercel.json` and `api/index.py` are pre-configured).
-2. Connect a **Neon** PostgreSQL database under Vercel **Storage** (ensure the `vector` extension is enabled, which `init_db()` runs automatically via `CREATE EXTENSION IF NOT EXISTS vector`).
-3. Configure Vercel environment variables:
-   - `DATABASE_URL` (or `POSTGRES_URL` from Neon)
-   - `LLM_PROVIDER=gemini`
-   - `GEMINI_API_KEY` (and optional `GROQ_API_KEY`, `OPENAI_API_KEY`)
-   - `SYNC_SECRET` / `CRON_SECRET` (random secret string, e.g. `openssl rand -hex 24`)
-   - `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_TO`, `PUBLIC_APP_URL` (for `/api/cron/email`)
-
-### 2. GitHub Actions Daily Sync & Email (`0 13 * * *` UTC)
-
-[`.github/workflows/sync.yml`](.github/workflows/sync.yml) runs `python -m app.jobs.sync --send-email` directly against Postgres every day at `13:00 UTC` (plus manual `workflow_dispatch`). Add the following GitHub Actions repository secrets:
-
-- `DATABASE_URL` — Neon PostgreSQL connection string
-- `LLM_PROVIDER` — e.g. `gemini`
-- `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`
-- `RESEND_API_KEY` — API key from [Resend](https://resend.com)
-- `EMAIL_FROM` — Verified sender address (e.g. `YouTubeAI <brief@yourdomain.com>`)
-- `EMAIL_TO` — Comma-separated recipient emails
-- `PUBLIC_APP_URL` — Your deployed app URL (e.g. `https://your-project.vercel.app`)
-
-`vercel.json` also keeps a daily backup cron on `/api/cron/sync` at `0 13 * * *` UTC (protected by `CRON_SECRET` / `SYNC_SECRET`).
-
----
-
-## Running Tests
-
-Ensure `pgvector/pgvector:pg16` is running locally (`docker compose up -d db`), then run:
-
-```bash
-.venv/bin/pytest -v
-```
+1. Import the repository into Vercel and connect a Neon PostgreSQL database.
+2. Set the variables from the configuration table in Vercel.
+3. Add the same variables as GitHub Actions secrets for the [daily sync](.github/workflows/sync.yml).
