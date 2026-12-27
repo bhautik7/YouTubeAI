@@ -268,19 +268,16 @@ def _fallback_why_it_matters(
     section: str,
     cluster_size: int,
 ) -> str:
+    stored = getattr(item, "dev_brief", None)
+    if isinstance(stored, dict) and str(stored.get("why_care") or "").strip():
+        return _clean_one_line(str(stored["why_care"]), max_len=165)
     if cluster_size >= 3:
-        return f"Covered by {cluster_size} independent sources, signaling broad developer impact in {section}."
-    kind_takeaways = {
-        "github_release": f"Release update from {source_name} affecting {section.lower()} dependencies and workflows.",
-        "arxiv": f"New {section.lower()} findings developers can evaluate for model design or RAG pipelines.",
-        "hacker_news": f"Active developer discussion highlighting practical {section.lower()} trade-offs.",
-        "youtube": f"Technical walkthrough from {source_name} demonstrating {section.lower()} patterns.",
-        "github_trending": f"Fast-growing repository in {section.lower()} worth watching for developer tooling.",
-    }
-    return kind_takeaways.get(
-        source_kind,
-        f"Practical {section.lower()} update from {source_name} for AI engineering teams.",
-    )
+        return f"Covered by {cluster_size} independent sources."
+    from app.services.fetcher import strip_hn_boilerplate
+
+    raw_desc = strip_hn_boilerplate(item.description) if source_kind == "hacker_news" else (item.description or "")
+    snippet = _clean_one_line(raw_desc or item.short_summary or item.title, max_len=165)
+    return snippet
 
 
 def _parse_brief_llm_json(raw_text: str, allowed_ids: set[int]) -> dict[int, tuple[str, str]]:
@@ -434,7 +431,7 @@ def _build_try_today(
     trending: list[BriefItemOut],
     sections: dict[str, list[BriefItemOut]],
 ) -> TryTodayOut | None:
-    """Pick one practical AI tool, SDK release, or coding technique for developers to try today."""
+    """Pick one practical AI tool or repo with a real install command or GitHub repo. Return None if none qualify."""
     pool: list[BriefItemOut] = []
     for sec in ("Agents", "Engineering", "Systems", "Models", "Research"):
         pool.extend(sections.get(sec) or [])
@@ -442,31 +439,27 @@ def _build_try_today(
     if not pool:
         return None
 
-    # Prefer stable github_release, github_trending, or coding-tool items (never pre-release/rc/alpha)
     stable_pool = [it for it in pool if not is_noisy_release(it.title, "github_release")]
-    candidates = stable_pool or pool
-    preferred = [
-        it
-        for it in candidates
-        if it.source_kind in ("github_release", "github_trending")
-        or any(k in it.title.lower() for k in ("cursor", "claude code", "codex", "copilot", "ollama", "vllm", "mcp", "sdk", "cli"))
-    ]
-    chosen = preferred[0] if preferred else candidates[0]
-    dev = derive_dev_brief(
-        title=chosen.title,
-        description=chosen.what_changed,
-        short_summary=chosen.why_it_matters,
-        source_name=chosen.source_name,
-        source_kind=chosen.source_kind,
-        url=chosen.url,
-    )
-    return TryTodayOut(
-        title=chosen.title,
-        why=chosen.why_it_matters or dev["why_care"],
-        command=dev.get("install_cmd") or "",
-        url=chosen.url,
-        source_name=chosen.source_name,
-    )
+    for candidate in stable_pool:
+        dev = derive_dev_brief(
+            title=candidate.title,
+            description=candidate.what_changed,
+            short_summary=candidate.why_it_matters,
+            source_name=candidate.source_name,
+            source_kind=candidate.source_kind,
+            url=candidate.url,
+        )
+        has_cmd = bool(dev.get("install_cmd"))
+        has_repo = "github.com/" in (candidate.url or "").lower() or candidate.source_kind in ("github_release", "github_trending")
+        if has_cmd or has_repo:
+            return TryTodayOut(
+                title=candidate.title,
+                why=candidate.why_it_matters or candidate.what_changed,
+                command=dev.get("install_cmd") or "",
+                url=candidate.url,
+                source_name=candidate.source_name,
+            )
+    return None
 
 
 def _assemble_brief_structures(

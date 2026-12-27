@@ -175,6 +175,12 @@
         {% set imp = post.dev_brief.impact_label %}
         <span class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold {% if imp == 'BREAKING' %}bg-rose-500/15 text-rose-700 dark:text-rose-300{% elif imp == 'SECURITY' %}bg-amber-500/15 text-amber-800 dark:text-amber-300{% elif imp == 'NEW MODEL' %}bg-violet-500/15 text-violet-700 dark:text-violet-300{% else %}bg-blue-500/15 text-blue-700 dark:text-blue-300{% endif %}">{{ imp }}</span>
       {% endif %}
+      {% if post.hn_points %}
+        <span class="shrink-0 rounded-full bg-orange-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-orange-700 dark:text-orange-300">▲ {{ post.hn_points }}</span>
+      {% endif %}
+      {% if post.hn_comments %}
+        <span class="shrink-0 rounded-full bg-zinc-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:text-zinc-400">💬 {{ post.hn_comments }}</span>
+      {% endif %}
       {% if cluster_cnt >= 2 %}
         <span class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium {% if cluster_cnt >= 3 %}bg-amber-500/15 text-amber-700 dark:text-amber-300{% else %}bg-zinc-500/10 text-zinc-600 dark:text-zinc-300{% endif %}">
           {% if cluster_cnt >= 3 %}Trending &middot; {% endif %}{{ cluster_cnt }} sources
@@ -374,30 +380,33 @@
 </div>
 
 {% if tab == 'today' and (must_know or (brief and brief.try_today)) %}
-<!-- 🔥 Must Know Today + 🧪 Try Something Today (auto-hidden when search/stack filter active) -->
+<!-- 🔥 Must Know Today + 🧪 Try Something Today (dynamically filtered by My Stack; hidden during text search) -->
 <div id="must-know-section" class="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
-  <section aria-labelledby="must-know-heading" class="rounded-xl border border-zinc-200/90 bg-white p-4 dark:border-zinc-800/80 dark:bg-[#111113] lg:col-span-2">
+  <section aria-labelledby="must-know-heading" class="rounded-xl border border-zinc-200/90 bg-white p-4 dark:border-zinc-800/80 dark:bg-[#111113] {% if brief and brief.try_today %}lg:col-span-2{% else %}lg:col-span-3{% endif %}">
     <div class="mb-3 flex items-center justify-between gap-2">
       <h1 id="must-know-heading" class="text-sm font-bold tracking-tight text-zinc-950 dark:text-white">🔥 Must Know Today</h1>
       <div class="flex items-center gap-2">
         <a href="/brief/latest" class="font-mono text-[10px] font-medium text-blue-600 hover:underline dark:text-blue-400">Shareable brief &rarr;</a>
       </div>
     </div>
-    <ol class="space-y-2.5">
+    <ol id="must-know-list" class="space-y-2.5">
       {% for mk in must_know[:5] %}
         {% set mk_url = (mk.url or '')|string|trim %}
         {% set safe_mk_url = mk_url if (mk_url.lower().startswith(('http://', 'https://')) or (mk_url.startswith('/') and not mk_url.startswith('//'))) else '#' %}
+        {% set mk_line = (mk.dev_brief.why_care if (mk.dev_brief and mk.dev_brief.why_care) else (mk.short_summary or mk.description or '')) %}
         <li class="flex items-start gap-2.5 rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5 transition hover:border-zinc-200 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:hover:border-zinc-700">
           <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-500/10 font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400">{{ loop.index }}</span>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-1.5">
+              {% if mk.dev_brief and mk.dev_brief.impact_label %}
+                {% set imp = mk.dev_brief.impact_label %}
+                <span class="rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold {% if imp == 'BREAKING' %}bg-rose-500/15 text-rose-700 dark:text-rose-300{% elif imp == 'SECURITY' %}bg-amber-500/15 text-amber-800 dark:text-amber-300{% elif imp == 'NEW MODEL' %}bg-violet-500/15 text-violet-700 dark:text-violet-300{% else %}bg-blue-500/15 text-blue-700 dark:text-blue-300{% endif %}">{{ imp }}</span>
+              {% endif %}
               <a href="{{ safe_mk_url }}" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400">{{ mk.title }}</a>
               <span class="font-mono text-[10px] text-zinc-400 dark:text-zinc-500">&middot; {{ mk.source_name }}</span>
             </div>
-            {% if mk.dev_brief and mk.dev_brief.why_care %}
-              <p class="mt-0.5 text-[11px] leading-snug text-zinc-600 dark:text-zinc-400">{{ mk.dev_brief.why_care }}</p>
-            {% elif mk.short_summary %}
-              <p class="mt-0.5 text-[11px] leading-snug text-zinc-600 dark:text-zinc-400">{{ mk.short_summary }}</p>
+            {% if mk_line %}
+              <p class="mt-0.5 line-clamp-1 text-[11px] leading-snug text-zinc-600 dark:text-zinc-400">{{ mk_line }}</p>
             {% endif %}
           </div>
         </li>

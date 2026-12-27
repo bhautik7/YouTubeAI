@@ -23,6 +23,7 @@ from app.services.fetcher import (
     INTEREST_TOPICS,
     TECH_STACK_OPTIONS,
     is_ai_relevant,
+    is_company_or_hardware_fluff,
     is_noisy_release,
     is_youtube_short,
     topic_relevance_score,
@@ -57,10 +58,11 @@ _IMPACT_PRIORITY: dict[str, int] = {
 
 
 def _select_must_know(items: list[FeedItemOut], limit: int = 5) -> list[FeedItemOut]:
-    """Select up to 5 items: max 1 per source, no noisy build tags, ranked by impact then order."""
+    """Select up to 5 developer-actionable items: max 1 per source, no build tags or chip/office fluff."""
     eligible = [
         it for it in items
         if not is_noisy_release(it.title, it.source_kind)
+        and not is_company_or_hardware_fluff(it.title, it.description or "")
     ]
     indexed = list(enumerate(eligible))
     indexed.sort(

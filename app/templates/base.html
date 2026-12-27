@@ -105,7 +105,7 @@
 
       <!-- Right Controls: Search, Models, Brief, Overflow Menu, Theme Toggle (fits cleanly at 1000px) -->
       <div class="flex shrink-0 items-center gap-1.5">
-        <form method="get" action="/" class="relative hidden lg:block">
+        <form method="get" action="/" class="relative hidden md:block">
           <input type="hidden" name="tab" value="{{ tab }}" />
           <label for="global-search" class="sr-only">Search</label>
           <input
@@ -113,8 +113,8 @@
             type="search"
             name="q"
             value="{{ q|default('') }}"
-            placeholder="Search..."
-            class="w-36 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 transition focus:w-48 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-100 dark:placeholder-zinc-500 xl:w-44"
+            placeholder="Search (/)..."
+            class="w-32 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 transition focus:w-44 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-100 dark:placeholder-zinc-500 lg:w-40 xl:w-44"
           />
         </form>
 

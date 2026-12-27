@@ -45,28 +45,28 @@ TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 INTEREST_TOPICS: tuple[str, ...] = ("Models", "Agents", "Engineering", "Research", "Systems")
 
-TECH_STACK_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "Python": ("python", "pip ", "uv ", "pydantic", "pytorch", "fastapi", "langchain", "litellm", "openai-python", "anthropic-sdk"),
-    "TypeScript": ("typescript", "javascript", "node", "npm ", "pnpm", "vercel ai", "ai sdk", "next.js", "nextjs", "react"),
-    "Coding Tools": ("cursor", "claude code", "codex", "copilot", "windsurf", "aider", "cline", "roo code", "continue.dev", "ide"),
-    "Agents & MCP": ("agent", "agentic", "mcp", "model context protocol", "tool use", "langgraph", "crewai", "workflow", "computer use"),
-    "Local LLMs": ("ollama", "llama.cpp", "vllm", "gguf", "mlx", "quantiz", "local llm", "open weights", "deepseek", "qwen", "llama"),
-    "RAG & Data": ("rag", "vector", "pgvector", "embedding", "retrieval", "qdrant", "pinecone", "rerank", "chunking"),
-    "Infra & GPU": ("cuda", "gpu", "triton", "tensorrt", "kubernetes", "docker", "serving", "latency", "throughput", "nvidia"),
+_STACK_REGEXES: dict[str, re.Pattern[str]] = {
+    "Python": re.compile(r"\b(python|pip|pytest|pydantic|pytorch|fastapi|langchain|langgraph|litellm|openai-python|anthropic-sdk|python-genai|ruff|mypy|uv)\b", re.IGNORECASE),
+    "TypeScript": re.compile(r"\b(typescript|javascript|node\.?js|npm|pnpm|vercel\s+ai|ai\s+sdk|next\.?js|react|deno|bun)\b", re.IGNORECASE),
+    "Coding Tools": re.compile(r"\b(cursor|claude\s+code|codex|copilot|windsurf|aider|cline|roo\s+code|continue\.dev|gemini\s+cli)\b", re.IGNORECASE),
+    "Agents & MCP": re.compile(r"\b(agent|agentic|mcp|model\s+context\s+protocol|tool\s+use|langgraph|crewai|computer\s+use)\b", re.IGNORECASE),
+    "Local LLMs": re.compile(r"\b(ollama|llama\.cpp|vllm|gguf|mlx|quantiz\w*|local\s+llm|open\s+weights|deepseek|qwen|llama\s+\d)\b", re.IGNORECASE),
+    "RAG & Data": re.compile(r"\b(rag|pgvector|vector\s+db|embedding|retrieval|qdrant|pinecone|rerank\w*|chunking)\b", re.IGNORECASE),
+    "Infra & GPU": re.compile(r"\b(cuda|gpu|triton|tensorrt|kubernetes|docker|serving|throughput|nvidia|inference\s+engine)\b", re.IGNORECASE),
 }
 
-TECH_STACK_OPTIONS: tuple[str, ...] = tuple(TECH_STACK_KEYWORDS.keys())
+TECH_STACK_OPTIONS: tuple[str, ...] = tuple(_STACK_REGEXES.keys())
 
 _BREAKING_RE = re.compile(
     r"\b(breaking\s+change|breaking:|deprecated|deprecation|removed\s+support|migration\s+guide|end[\s-]of[\s-]life|sunset|incompatible|dropped\s+support)\b",
     re.IGNORECASE,
 )
 _SECURITY_RE = re.compile(
-    r"\b(cve-\d{4}-\d+|security\s+(?:fix|patch|advisory|vulnerability|update)|vulnerability|rce|xss|csrf|prompt\s+injection\s+fix|exploit)\b",
+    r"\b(cve-\d{4}-\d+|ghsa-[a-z0-9-]+|security\s+(?:fix|patch|advisory)|vulnerability\s+(?:fix|patch|disclosure)|zero[\s-]day|remote\s+code\s+execution|\brce\b|\bxss\b|\bcsrf\b)\b",
     re.IGNORECASE,
 )
 _NEW_MODEL_RE = re.compile(
-    r"\b(introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(gpt|claude|opus|sonnet|gemini|llama|deepseek|qwen|mistral|grok|o3|o4|gemma)\b|\b(gpt-5|claude\s+(?:opus|sonnet|haiku)\s+\d|gemini\s+\d|llama\s+4|deepseek-[rv]\d|qwen\s*3)\b",
+    r"\b(introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(gpt|claude|opus|sonnet|gemini|llama|deepseek|qwen|mistral|grok|o3|o4|gemma)\b|\b(gpt-[56](?:\.\d+)?|claude\s+(?:opus|sonnet|haiku)\s+\d|gemini\s+\d|llama\s+4|deepseek-[rv]\d|qwen\s*3)\b",
     re.IGNORECASE,
 )
 _PRICE_API_RE = re.compile(
@@ -79,9 +79,46 @@ _NOISY_RELEASE_RE = re.compile(
 )
 _MAJOR_SEMVER_RE = re.compile(r"\bv?([1-9]\d*)\.0\.0\b")
 _COMPANY_NEWS_RE = re.compile(
-    r"\b(office|headquarters|hiring|campus|lawsuit|funding|valuation|acquisition|board\s+of\s+directors|policy\s+paper|government\s+contract)\b",
+    r"\b(office|headquarters|hiring|campus|lawsuit|funding|valuation|acquisition|board\s+of\s+directors|policy\s+paper|government\s+contract|chip\s+capacity|supply\s+chain|data\s+center\s+capacity|earnings|stock\s+price|tariff)\b",
     re.IGNORECASE,
 )
+_HN_COMMENTS_RE = re.compile(r"#?\s*Comments:\s*(\d+)", re.IGNORECASE)
+_HN_BOILERPLATE_RE = re.compile(
+    r"(?:Article\s+URL:\s*\S+|Comments\s+URL:\s*\S+|Points:\s*\d+|#?\s*Comments:\s*\d+)",
+    re.IGNORECASE,
+)
+
+
+def strip_hn_boilerplate(text: str | None) -> str:
+    """Strip hnrss metadata ('Article URL: ... Comments URL: ... Points: 126 # Comments: 84') from text."""
+    if not text:
+        return ""
+    cleaned = _HN_BOILERPLATE_RE.sub("", text)
+    return _WS_RE.sub(" ", cleaned).strip()
+
+
+def extract_hn_comments(*texts: str | None) -> int | None:
+    """Extract Hacker News comment count ('# Comments: 84') from description text."""
+    for raw in texts:
+        if not raw:
+            continue
+        match = _HN_COMMENTS_RE.search(raw)
+        if match:
+            try:
+                return int(match.group(1))
+            except ValueError:
+                continue
+    return None
+
+
+def is_company_or_hardware_fluff(title: str, description: str = "") -> bool:
+    """Return True for business/office/chip-capacity stories that are not actionable for most developers."""
+    t = title or ""
+    if _COMPANY_NEWS_RE.search(t):
+        return True
+    if re.search(r"\b(chip\s+capacity|wafer|fab\s+capacity|supply\s+chain|quarterly\s+earnings)\b", f"{t} {description}", re.IGNORECASE):
+        return True
+    return False
 
 
 def is_noisy_release(title: str, source_kind: str = "") -> bool:
@@ -95,10 +132,10 @@ def is_noisy_release(title: str, source_kind: str = "") -> bool:
 
 
 def extract_stack_tags(title: str, description: str = "", source_name: str = "") -> list[str]:
-    haystack = f"{title} {description} {source_name}".lower()
+    haystack = f"{title} {description} {source_name}"
     matched: list[str] = []
-    for stack, keywords in TECH_STACK_KEYWORDS.items():
-        if any(kw in haystack for kw in keywords):
+    for stack, pattern in _STACK_REGEXES.items():
+        if pattern.search(haystack):
             matched.append(stack)
     return matched[:4]
 
@@ -122,9 +159,13 @@ def classify_impact_label(
     combined = f"{title} {description}"
     if is_breaking or detect_breaking_change(title, description, source_kind):
         return "BREAKING"
-    if _SECURITY_RE.search(combined):
+    is_model_launch = bool(
+        _NEW_MODEL_RE.search(title or "")
+        or (_NEW_MODEL_RE.search(combined) and not _COMPANY_NEWS_RE.search(title or ""))
+    )
+    if _SECURITY_RE.search(combined) and not is_model_launch:
         return "SECURITY"
-    if _NEW_MODEL_RE.search(title or "") or (_NEW_MODEL_RE.search(combined) and not _COMPANY_NEWS_RE.search(title or "")):
+    if is_model_launch:
         return "NEW MODEL"
     if _PRICE_API_RE.search(combined):
         return "PRICE / API"

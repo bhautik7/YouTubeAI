@@ -835,3 +835,23 @@ def test_review_fixes_noise_filtering_must_know_tagging_and_branding(client, see
     assert models_html.status_code == 200
     assert "Last Verified" in models_html.text
     assert "Claude Opus 5.6" in models_html.text
+
+    # 5. SECURITY label only fires on real vulnerabilities/fixes, not product launches
+    from app.services.fetcher import (
+        classify_impact_label,
+        extract_hn_comments,
+        extract_stack_tags,
+        is_company_or_hardware_fluff,
+        strip_hn_boilerplate,
+    )
+    assert classify_impact_label("Introducing GPT-6.2 Cyber", "New model for cyber defense") == "NEW MODEL"
+    assert classify_impact_label("vLLM security fix for CVE-2026-1234", "Patches RCE vulnerability") == "SECURITY"
+
+    # 6. HN boilerplate stripped and comments extracted
+    raw_hn = "Article URL: https://example.com/a Comments URL: https://news.ycombinator.com/item?id=1 Points: 126 # Comments: 84"
+    assert strip_hn_boilerplate(raw_hn) == ""
+    assert extract_hn_comments(raw_hn) == 84
+
+    # 7. Strict My Stack matching & hardware fluff filtering
+    assert "Python" not in extract_stack_tags("Nvidia expands chip capacity for 2027", "TSMC wafer supply")
+    assert is_company_or_hardware_fluff("Nvidia expands chip capacity for 2027") is True

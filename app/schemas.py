@@ -75,6 +75,7 @@ class FeedItemOut(BaseModel):
     is_seen: bool = False
     has_pubdate: bool = True
     hn_points: int | None = None
+    hn_comments: int | None = None
     trending_sources: int = 0
     cluster_size: int = 1
     published_at: datetime

@@ -823,10 +823,10 @@
         clearStackBtn.classList.toggle("hidden", selectedStacks.length === 0);
       }
 
-      // Sync Must Know Today visibility with active search / stack / since-last-visit filters
+      // Sync Must Know Today with active search / since-last-visit (hide on search; filter dynamically on My Stack)
       const mustKnowSection = document.getElementById("must-know-section");
       if (mustKnowSection) {
-        const hideHero = selectedStacks.length > 0 || Boolean(queryLower) || sinceLastVisitOnly;
+        const hideHero = Boolean(queryLower) || sinceLastVisitOnly;
         mustKnowSection.classList.toggle("hidden", hideHero);
       }
 
@@ -868,10 +868,7 @@
         }
 
         if (selectedStacks.length > 0 && activeTab !== "saved") {
-          const hay = `${item.title || ""} ${item.short_summary || ""} ${item.source_name || ""} ${tags.join(" ")}`.toLowerCase();
-          const stackHit = selectedStacks.some(
-            (st) => itemStacks.includes(st) || hay.includes(st.split(" ")[0])
-          );
+          const stackHit = selectedStacks.some((st) => itemStacks.includes(st));
           if (!stackHit) continue;
         }
 
@@ -1217,6 +1214,16 @@
           el("span", `shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${impClass}`, impLabel)
         );
       }
+      if (item.hn_points) {
+        topLeft.appendChild(
+          el("span", "shrink-0 rounded-full bg-orange-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-orange-700 dark:text-orange-300", `▲ ${item.hn_points}`)
+        );
+      }
+      if (item.hn_comments) {
+        topLeft.appendChild(
+          el("span", "shrink-0 rounded-full bg-zinc-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:text-zinc-400", `💬 ${item.hn_comments}`)
+        );
+      }
       if (clusterCount >= 2) {
         topLeft.appendChild(
           el(
@@ -1282,9 +1289,60 @@
       return card;
     }
 
+    const initialMustKnowNodes = (() => {
+      const list = document.getElementById("must-know-list");
+      return list ? Array.from(list.children).map((node) => node.cloneNode(true)) : [];
+    })();
+
+    function updateMustKnowForStack(personalized) {
+      const mustKnowList = document.getElementById("must-know-list");
+      const mustKnowHeading = document.getElementById("must-know-heading");
+      if (!mustKnowList || !mustKnowHeading) return;
+      const stacks = readSelectedStacks();
+      if (stacks.length === 0) {
+        mustKnowHeading.textContent = "🔥 Must Know Today";
+        if (initialMustKnowNodes.length > 0) {
+          mustKnowList.replaceChildren(...initialMustKnowNodes.map((n) => n.cloneNode(true)));
+        }
+        return;
+      }
+      mustKnowHeading.textContent = `🔥 Must Know Today · ${stacks.join(", ")}`;
+      const picked = [];
+      const seenSources = new Set();
+      for (const it of personalized) {
+        const src = String(it.source_name || "").toLowerCase();
+        if (src && seenSources.has(src)) continue;
+        if (src) seenSources.add(src);
+        picked.push(it);
+        if (picked.length >= 5) break;
+      }
+      const frag = document.createDocumentFragment();
+      picked.forEach((mk, idx) => {
+        const li = el("li", "flex items-start gap-2.5 rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5 transition hover:border-zinc-200 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:hover:border-zinc-700");
+        li.appendChild(el("span", "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-500/10 font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400", String(idx + 1)));
+        const body = el("div", "min-w-0 flex-1");
+        const topRow = el("div", "flex flex-wrap items-center gap-1.5");
+        const a = el("a", "text-xs font-semibold text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400", mk.title || "Untitled");
+        a.href = safeHttpUrl(mk.url);
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        topRow.appendChild(a);
+        topRow.appendChild(el("span", "font-mono text-[10px] text-zinc-400 dark:text-zinc-500", `· ${mk.source_name || ""}`));
+        body.appendChild(topRow);
+        const line = (mk.dev_brief && mk.dev_brief.why_care) || mk.short_summary || mk.description || "";
+        if (line) {
+          body.appendChild(el("p", "mt-0.5 line-clamp-1 text-[11px] leading-snug text-zinc-600 dark:text-zinc-400", line));
+        }
+        li.appendChild(body);
+        frag.appendChild(li);
+      });
+      mustKnowList.replaceChildren(frag);
+    }
+
     function renderFeed() {
       const viewMode = readViewMode();
       const personalized = computePersonalizedItems(rawFeedItems);
+      updateMustKnowForStack(personalized);
       syncControlButtons();
       updateSavedCountBadge();
 
@@ -1478,6 +1536,22 @@
         renderFeed();
       });
     }
+
+    // Press '/' anywhere outside inputs to focus the visible search box
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (document.activeElement?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) {
+        return;
+      }
+      const searchInputs = Array.from(document.querySelectorAll('input[name="q"]'));
+      const visible = searchInputs.find((inp) => inp.offsetParent !== null) || document.getElementById("global-search");
+      if (visible) {
+        e.preventDefault();
+        visible.focus();
+        if (typeof visible.select === "function") visible.select();
+      }
+    });
 
     document.addEventListener("click", async (e) => {
       const starterBtn = e.target.closest(".ask-starter-btn");

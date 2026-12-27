@@ -12,7 +12,13 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import get_settings
 from app.models import FeedItem, RankedFeedCache, Source
 from app.schemas import DashboardStats, DevBriefOut, FeedItemOut, RankedFeedItemOut, ScoreBreakdown
-from app.services.fetcher import is_ai_relevant, is_noisy_release, is_youtube_short
+from app.services.fetcher import (
+    extract_hn_comments,
+    is_ai_relevant,
+    is_noisy_release,
+    is_youtube_short,
+    strip_hn_boilerplate,
+)
 from app.services.ranking import (
     cluster_items_by_similarity,
     compute_item_score,
@@ -145,10 +151,18 @@ def serialize_item(
     effective_cluster = max(1, int(cluster_size or 1))
     effective_trending = trending_sources or (effective_cluster if effective_cluster >= 3 else 0)
     source_name = item.source.name if item.source else (item.author or "Unknown")
+    raw_desc = item.description or ""
+    hn_comments = extract_hn_comments(raw_desc) if source_kind == "hacker_news" else None
+    clean_desc = strip_hn_boilerplate(raw_desc) if source_kind == "hacker_news" else item.description
+    clean_short = (
+        strip_hn_boilerplate(item.short_summary)
+        if (source_kind == "hacker_news" and item.short_summary)
+        else item.short_summary
+    )
     dev_brief_dict = derive_dev_brief(
         title=item.title,
-        description=item.description or "",
-        short_summary=item.short_summary,
+        description=clean_desc or "",
+        short_summary=clean_short,
         source_name=source_name,
         source_kind=source_kind,
         url=item.url,
@@ -167,15 +181,16 @@ def serialize_item(
         url=item.url,
         thumbnail_url=item.thumbnail_url,
         author=item.author,
-        description=item.description,
+        description=clean_desc or None,
         ai_summary=item.ai_summary,
-        short_summary=item.short_summary,
+        short_summary=clean_short or None,
         dev_brief=DevBriefOut.model_validate(dev_brief_dict),
         tags=tags,
         is_bookmarked=bool(item.is_bookmarked),
         is_seen=bool(item.is_seen),
         has_pubdate=bool(getattr(item, "has_pubdate", True)),
         hn_points=getattr(item, "hn_points", None),
+        hn_comments=hn_comments,
         trending_sources=effective_trending,
         cluster_size=effective_cluster,
         published_at=item.published_at,
