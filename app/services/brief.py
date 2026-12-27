@@ -76,6 +76,10 @@ def sample_brief_candidates(
     settings = settings_obj or get_settings()
     ref_now = _ensure_utc(now or datetime.now(timezone.utc))
 
+    def _relevance(item: FeedItem) -> int:
+        rating = (item.dev_brief or {}).get("dev_relevance")
+        return 1 if rating is None else int(rating)
+
     def _fetch_eligible(hours: int) -> list[FeedItem]:
         cutoff = ref_now - timedelta(hours=hours)
         rows = (
@@ -96,6 +100,8 @@ def sample_brief_candidates(
                 continue
             if not is_ai_relevant(row.title, row.description or "", src_name):
                 continue
+            if _relevance(row) == 0:
+                continue
             eligible.append(row)
         return eligible
 
@@ -108,9 +114,9 @@ def sample_brief_candidates(
     if not eligible:
         return [], window_label, {}
 
-    def _sort_key(item: FeedItem) -> tuple[datetime, int, int]:
+    def _sort_key(item: FeedItem) -> tuple[int, datetime, int, int]:
         src_rank = item.source.rank if item.source else 100
-        return (_ensure_utc(item.published_at), -int(src_rank), item.id or 0)
+        return (_relevance(item), _ensure_utc(item.published_at), -int(src_rank), item.id or 0)
 
     dated = sorted(
         [it for it in eligible if getattr(it, "has_pubdate", True)],

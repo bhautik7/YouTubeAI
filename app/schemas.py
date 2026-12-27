@@ -50,6 +50,7 @@ class DevBriefOut(BaseModel):
     impact_label: str = ""
     install_cmd: str = ""
     stack_tags: list[str] = Field(default_factory=list)
+    dev_relevance: int | None = None  # 0 off-topic .. 3 act on it; None = not rated yet
 
 
 class FeedItemOut(BaseModel):
@@ -140,6 +141,7 @@ class BatchSummaryItem(BaseModel):
     what_changed: str | None = Field(default=None, max_length=240)
     how_to_use: str | None = Field(default=None, max_length=240)
     is_breaking: bool = False
+    dev_relevance: int | None = Field(default=None, ge=0, le=3)
 
 
 class AskRequest(BaseModel):

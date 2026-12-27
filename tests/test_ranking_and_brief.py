@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import math
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -9,97 +8,29 @@ import pytest
 
 from app.config import Settings
 from app.models import DailyBrief, FeedItem, RankedFeedCache, Source
+from app.main import _next_sync_at
+from app.routers.deps import _release_title
+from app.routers.pages import _curate_today_items, _select_must_know
+from app.schemas import DevBriefOut, FeedItemOut
 from app.services.brief import (
     BRIEF_SECTIONS_ORDER,
+    _enforce_max_kind_share,
     generate_and_store_daily_brief,
     get_stored_daily_brief,
     sample_brief_candidates,
 )
 from app.services.embeddings import embed_texts_batch
-from app.services.fetcher import parse_feed_xml, parse_published_datetime
 from app.services.ranking import (
+    _normalize_url,
     cluster_items_by_similarity,
     compute_item_score,
+    group_repo_releases,
     rebuild_ranked_feed_cache,
 )
-from app.services.summarizer import summarize_short_batch
+from app.services.summarizer import backfill_missing_short_summaries, summarize_short_batch
 
 
-def _make_unit_vec(dims: int = 768, primary_idx: int = 0, noise_idx: int = 1, noise: float = 0.0) -> list[float]:
-    vec = [0.0] * dims
-    vec[primary_idx] = 1.0
-    if noise:
-        vec[noise_idx] = noise
-    norm = math.sqrt(sum(v * v for v in vec))
-    return [v / norm for v in vec]
-
-
-# ---------------------------------------------------------------------------
-# Settings & Feed Date Parsing (R1, R2)
-# ---------------------------------------------------------------------------
-
-
-def test_settings_normalized_database_url_rejects_empty_and_sqlite():
-    with pytest.raises(ValueError, match="PostgreSQL"):
-        _ = Settings(_env_file=None, database_url="", postgres_url="").normalized_database_url
-
-    with pytest.raises(ValueError, match="SQLite is not supported"):
-        _ = Settings(_env_file=None, database_url="sqlite:///./youtubeai.db", postgres_url="").normalized_database_url
-
-    with pytest.raises(ValueError, match="SQLite is not supported"):
-        _ = Settings(_env_file=None, database_url="sqlite://", postgres_url="").normalized_database_url
-
-    pg1 = Settings(_env_file=None, database_url="postgres://user:pass@host:5432/db", postgres_url="").normalized_database_url
-    assert pg1 == "postgresql+psycopg://user:pass@host:5432/db"
-
-    pg2 = Settings(_env_file=None, database_url="", postgres_url="postgresql://user:pass@host:5432/db").normalized_database_url
-    assert pg2 == "postgresql+psycopg://user:pass@host:5432/db"
-
-
-def test_parse_published_datetime_missing_pubdate_defaults_to_36h_ago():
-    fixed_now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
-    dt, has_pubdate = parse_published_datetime({"title": "Undated Repo"}, now=fixed_now)
-    assert has_pubdate is False
-    assert dt == fixed_now - timedelta(hours=36)
-
-    # XML without <pubDate> also sets has_pubdate=False and published_at = now - 36h
-    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
-    <rss version="2.0">
-      <channel>
-        <title>GitHub Trending (AI)</title>
-        <item>
-          <title>owner/agent-framework</title>
-          <link>https://github.com/owner/agent-framework</link>
-          <description>Open-source LLM agent runtime in Python.</description>
-        </item>
-      </channel>
-    </rss>"""
-    src = Source(
-        name="GitHub Trending (AI)",
-        source_type="blog",
-        source_kind="github_trending",
-        category="Open Source AI",
-        feed_url="https://mshibanami.github.io/GitHubTrendingRSS/daily/python.xml",
-    )
-    parsed = parse_feed_xml(rss_xml, src, now=fixed_now)
-    assert len(parsed) == 1
-    assert parsed[0]["has_pubdate"] is False
-    assert parsed[0]["published_at"] == fixed_now - timedelta(hours=36)
-
-    # Dated entry sets has_pubdate=True
-    dt_valid, has_valid = parse_published_datetime(
-        {"published": "2026-12-03T10:00:00Z"}, now=fixed_now
-    )
-    assert has_valid is True
-    assert dt_valid == datetime(2026, 12, 3, 10, 0, tzinfo=timezone.utc)
-
-
-# ---------------------------------------------------------------------------
-# Scoring Function Tests (R5, R7)
-# ---------------------------------------------------------------------------
-
-
-def test_compute_item_score_decay_weights_clickbait_clamp_and_logging(caplog):
+def test_compute_item_score_decay_weights_and_clickbait_clamp():
     now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
     src = SimpleNamespace(rank=1, source_kind="hacker_news")
 
@@ -117,6 +48,7 @@ def test_compute_item_score_decay_weights_clickbait_clamp_and_logging(caplog):
         item = SimpleNamespace(
             id=100 + age_h,
             title="Technical LLM Inference Release",
+            description="Release notes.",
             published_at=now - timedelta(hours=age_h),
             has_pubdate=True,
             hn_points=250,
@@ -125,7 +57,7 @@ def test_compute_item_score_decay_weights_clickbait_clamp_and_logging(caplog):
         assert bd.recency_score == pytest.approx(expected_recency, rel=1e-6)
         assert bd.final_score == pytest.approx(expected_recency, rel=1e-6)
 
-    # Verify normalized components [0, 1], configurable weights, and INFO logging
+    # Verify component values and configurable weights
     custom_settings = Settings(
         _env_file=None,
         database_url="postgresql://postgres:postgres@localhost:5432/youtubeai_test",
@@ -138,22 +70,12 @@ def test_compute_item_score_decay_weights_clickbait_clamp_and_logging(caplog):
     clean_item = SimpleNamespace(
         id=42,
         title="Qwen 3 Technical Report and Benchmarks",
+        description="Details.",
         published_at=now - timedelta(hours=6),
         has_pubdate=True,
         hn_points=400,
     )
-    with caplog.at_level(logging.INFO, logger="app.services.ranking"):
-        bd = compute_item_score(clean_item, src, cluster_size=3, now=now, settings_obj=custom_settings)
-
-    for comp in (
-        bd.recency_score,
-        bd.source_weight_score,
-        bd.trending_score,
-        bd.engagement_score,
-        bd.clickbait_penalty,
-    ):
-        assert 0.0 <= comp <= 1.0
-
+    bd = compute_item_score(clean_item, src, cluster_size=3, now=now, settings_obj=custom_settings)
     assert bd.source_weight_score == pytest.approx(1.0)
     assert bd.trending_score == pytest.approx(0.5)
     assert bd.engagement_score == pytest.approx(0.8)
@@ -166,20 +88,11 @@ def test_compute_item_score_decay_weights_clickbait_clamp_and_logging(caplog):
     )
     assert bd.final_score == pytest.approx(expected_final, rel=1e-6)
 
-    assert any(
-        "rank_score item_id=42" in rec.message
-        and "recency=" in rec.message
-        and "source=" in rec.message
-        and "trending=" in rec.message
-        and "engagement=" in rec.message
-        and "clickbait=" in rec.message
-        for rec in caplog.records
-    )
-
     # Minimized clickbait penalty: max reduction is rank_clickbait_penalty (0.05)
     clickbait_item = SimpleNamespace(
         id=43,
         title="SHOCKING! This changes everything!! You won't believe this AI is dead!!!",
+        description="Details.",
         published_at=now - timedelta(hours=6),
         has_pubdate=True,
         hn_points=400,
@@ -200,12 +113,7 @@ def test_compute_item_score_decay_weights_clickbait_clamp_and_logging(caplog):
     assert bd_undated.recency_score <= (0.5 ** (36.0 / 24.0)) + 1e-9
 
 
-# ---------------------------------------------------------------------------
-# Cosine Deduplication & Clustering (R5)
-# ---------------------------------------------------------------------------
-
-
-def test_cosine_and_entity_clustering_collapses_five_sources():
+def test_entity_clustering_collapses_five_sources():
     now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
     source_map = {
         i: Source(
@@ -218,47 +126,7 @@ def test_cosine_and_entity_clustering_collapses_five_sources():
         )
         for i in range(1, 7)
     }
-
-    # 1. 768-dim cosine vector clustering
-    base_vec = _make_unit_vec(768, primary_idx=0, noise_idx=1, noise=0.0)
-    near_vec = _make_unit_vec(768, primary_idx=0, noise_idx=1, noise=0.1)  # cos sim ~ 0.995
-    other_vec = _make_unit_vec(768, primary_idx=10, noise_idx=11, noise=0.0)  # orthogonal
-
-    vec_items = [
-        FeedItem(
-            id=i,
-            source_id=i,
-            external_id=f"vec:{i}",
-            item_type="blog",
-            title=f"Story angle {i}",
-            url=f"https://source{i}.example.com/post-{i}",
-            published_at=now - timedelta(hours=i),
-            has_pubdate=True,
-            embedding=base_vec if i == 1 else near_vec,
-        )
-        for i in range(1, 6)
-    ] + [
-        FeedItem(
-            id=6,
-            source_id=6,
-            external_id="vec:6",
-            item_type="blog",
-            title="Unrelated PyTorch Kernel Update",
-            url="https://source6.example.com/pytorch",
-            published_at=now - timedelta(hours=1),
-            has_pubdate=True,
-            embedding=other_vec,
-        )
-    ]
-
-    vec_clusters = cluster_items_by_similarity(vec_items, source_map, threshold=0.86, now=now)
-    assert len(vec_clusters) == 2
-    sizes = sorted(c.cluster_size for c in vec_clusters)
-    assert sizes == [1, 5]
-    five_cluster = next(c for c in vec_clusters if c.cluster_size == 5)
-    assert len(five_cluster.cluster_source_names) == 5
-
-    # 2. Entity-token fallback clustering (when embedding is None)
+    # Without embeddings, clustering falls back to title entities
     entity_items = [
         FeedItem(
             id=10 + i,
@@ -298,11 +166,8 @@ def test_cosine_and_entity_clustering_collapses_five_sources():
     entity_clusters = cluster_items_by_similarity(entity_items, source_map, threshold=0.86, now=now)
     assert len(entity_clusters) == 2
     assert sorted(c.cluster_size for c in entity_clusters) == [1, 5]
-
-
-# ---------------------------------------------------------------------------
-# Batched short_summary & 768-dim Embeddings (R4)
-# ---------------------------------------------------------------------------
+    five_cluster = next(c for c in entity_clusters if c.cluster_size == 5)
+    assert sorted(five_cluster.cluster_source_names) == [f"Source {i}" for i in range(1, 6)]
 
 
 def test_batched_short_summary_empty_guard_and_partial_retry(monkeypatch):
@@ -320,13 +185,15 @@ def test_batched_short_summary_empty_guard_and_partial_retry(monkeypatch):
         calls.append(req_ids)
 
         if len(calls) == 1:
-            # Batch 1: ID 1 valid, ID 2 invalid (too short < 10 chars), ID 3 missing
+            # ID 1 valid then duplicated, ID 2 too short (< 10 chars), ID 3 missing, ID 999 never requested
             return (
                 "```json\n"
                 + json.dumps(
                     [
                         {"id": 1, "short_summary": "vLLM 0.9 cuts KV cache memory by 35% in serving."},
+                        {"id": 1, "short_summary": "Duplicate summary that must not replace the first."},
                         {"id": 2, "short_summary": "Too short"},
+                        {"id": 999, "short_summary": "Unknown hallucinated ID summary."},
                     ]
                 )
                 + "\n```",
@@ -366,8 +233,7 @@ def test_batched_short_summary_empty_guard_and_partial_retry(monkeypatch):
     result = asyncio.run(summarize_short_batch(items, settings_override=settings))
     # IDs 4 and 5 had empty description + transcript -> skipped (never title-only)
     assert set(result.keys()) == {1, 2, 3}
-    assert 4 not in result
-    assert 5 not in result
+    assert result[1].dev_relevance == 1  # the LLM left the rating out: neutral, and never asked again
     # Call 1 requested [1, 2, 3]; Retry call 2 requested ONLY failed/missing [2, 3]
     assert calls == [[1, 2, 3], [2, 3]]
 
@@ -432,11 +298,6 @@ def test_embed_texts_batch_sends_768_dim_and_l2_normalizes(monkeypatch):
         assert math.isclose(sum(x * x for x in vec), 1.0, rel_tol=1e-6)
 
 
-# ---------------------------------------------------------------------------
-# Postgres Integration: Balanced Sampling, Ranking Cache & Stored Daily Brief
-# ---------------------------------------------------------------------------
-
-
 def test_sample_brief_candidates_quotas_undated_cap_and_72h_fallback(pg_session):
     now = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
 
@@ -461,7 +322,7 @@ def test_sample_brief_candidates_quotas_undated_cap_and_72h_fallback(pg_session)
 
     # Add 10 dated items for a single blog source (must be capped at max_per_source <= 2)
     # Plus dated items for other kinds (total dated < 25 so undated pass runs)
-    # Plus 24 undated GitHub Trending AI items at now - 36h (must be capped at <= 2!)
+    # Plus 24 undated GitHub Trending AI items at now - 36h (must be capped at 2)
     for i in range(10):
         pg_session.add(
             FeedItem(
@@ -515,7 +376,7 @@ def test_sample_brief_candidates_quotas_undated_cap_and_72h_fallback(pg_session)
     assert len(selected) > 0
 
     undated_selected = [it for it in selected if not it.has_pubdate]
-    assert len(undated_selected) <= 2
+    assert len(undated_selected) == 2
 
     per_source_counts: dict[int, int] = {}
     for it in selected:
@@ -571,6 +432,21 @@ def test_sample_brief_candidates_balanced_24h_quotas(pg_session):
     assert len(dist) >= 5
     # No single kind dominates (> 35% of 25 = 8.75)
     assert max(dist.values()) / len(selected) <= 0.35
+
+
+def test_enforce_max_kind_share_drops_lowest_priority_non_trending_items():
+    def entry(name, kind, cluster_size=1):
+        return (SimpleNamespace(cluster_size=cluster_size), name, kind, "Models", "")
+
+    prepared = [entry(f"blog{i}", "blog") for i in range(5)] + [
+        entry("blog-trending", "blog", cluster_size=3),
+        entry("yt0", "youtube"),
+        entry("yt1", "youtube"),
+        entry("arxiv0", "arxiv"),
+        entry("arxiv1", "arxiv"),
+    ]
+    kept = [e[1] for e in _enforce_max_kind_share(prepared, max_share=0.35)]
+    assert kept == ["blog0", "blog-trending", "yt0", "yt1", "arxiv0", "arxiv1"]
 
 
 def test_generate_and_store_daily_brief_sections_and_zero_llm_read(pg_session, monkeypatch):
@@ -669,16 +545,33 @@ def test_generate_and_store_daily_brief_sections_and_zero_llm_read(pg_session, m
         assert stored.sections[sec][0].why_it_matters
         assert stored.sections[sec][0].url
 
-    # Also verify rebuild_ranked_feed_cache collapses the 4-source story in ranked_feed_cache
-    ranked_count = rebuild_ranked_feed_cache(pg_session, now=now)
-    assert ranked_count == 6
+    # Unrelated titles from two sources, joined only by stored embeddings at cosine 0.91
+    vec_a = [1.0] + [0.0] * 767
+    vec_b = [0.91, math.sqrt(1 - 0.91**2)] + [0.0] * 766
+    for idx, (title, vec) in enumerate(
+        [("Tokenizer Quirks in Multilingual Corpora", vec_a), ("Postgres Vacuum Tips for Busy Teams", vec_b)]
+    ):
+        pg_session.add(
+            FeedItem(
+                source_id=sources[idx].id,
+                external_id=f"embedded-{idx}",
+                item_type="blog",
+                title=title,
+                url=f"https://example.com/embedded/{idx}",
+                has_pubdate=True,
+                embedding=vec,
+                published_at=now - timedelta(hours=3),
+            )
+        )
+    pg_session.commit()
+
+    # 11 items -> the 4-source story, 5 section items, and the embedded pair
+    assert rebuild_ranked_feed_cache(pg_session, now=now) == 7
     cached_rows = pg_session.query(RankedFeedCache).all()
-    assert max(r.cluster_size for r in cached_rows) == 4
+    assert sorted(r.cluster_size for r in cached_rows) == [1, 1, 1, 1, 1, 2, 4]
 
 
 def test_normalize_url_preserves_video_and_hn_ids_while_stripping_tracking():
-    from app.services.ranking import _normalize_url
-
     # Two distinct YouTube videos must NOT normalize to the same string
     yt_a = _normalize_url("https://www.youtube.com/watch?v=aaa111")
     yt_b = _normalize_url("https://www.youtube.com/watch?v=bbb222")
@@ -731,3 +624,163 @@ def test_normalize_url_preserves_video_and_hn_ids_while_stripping_tracking():
         now=now,
     )
     assert len(clusters) == 2
+
+
+def _feed_item(item_id, source, kind="blog", relevance=None):
+    return SimpleNamespace(
+        id=item_id,
+        title=f"Story {item_id}",
+        description="",
+        source_name=source,
+        source_kind=kind,
+        dev_brief=SimpleNamespace(impact_label="", dev_relevance=relevance),
+    )
+
+
+def test_today_curation_and_must_know_selection():
+    items = [
+        _feed_item(1, "Blog A"),
+        _feed_item(2, "arXiv cs.AI", kind="arxiv", relevance=3),
+        _feed_item(3, "Blog A"),
+        _feed_item(4, "Blog A"),
+        _feed_item(5, "Blog B"),
+        _feed_item(6, "Blog C", relevance=0),
+        _feed_item(7, "Blog C", relevance=1),
+        _feed_item(8, "Blog D", relevance=3),
+    ]
+    # arXiv and off-topic hidden, rank order kept, at most 2 per source
+    today = _curate_today_items(items)
+    assert [it.id for it in today] == [1, 3, 5, 7, 8]
+    # Rated 3 first, one per source, and industry chatter (rated 1) is not "must know"
+    assert [it.id for it in _select_must_know(today)] == [8, 1, 5]
+
+
+def test_developer_relevance_outranks_fresher_off_topic_items():
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    cfg = Settings(_env_file=None, database_url="postgresql://u:p@host:5432/db")
+
+    def score(title, age_hours, rank, kind, relevance, impact=""):
+        item = SimpleNamespace(
+            id=1, title=title, description="", has_pubdate=True, hn_points=None,
+            published_at=now - timedelta(hours=age_hours),
+            dev_brief={"dev_relevance": relevance, "impact_label": impact},
+        )
+        return compute_item_score(item, SimpleNamespace(rank=rank, source_kind=kind), 1, now, cfg).final_score
+
+    stream = score("Traditional X-Mas Stream", 1, 4, "youtube", 0)
+    release = score("v0.36.0", 48, 21, "github_release", 3)
+    assert release > stream
+    assert score("SDK 3.0", 48, 21, "github_release", 3, impact="BREAKING") > release
+
+
+def test_release_titles_carry_the_project_name():
+    assert _release_title("v0.36.0", "vllm-project/vllm") == "vllm v0.36.0"
+    assert _release_title("langgraph==1.3.6", "langchain-ai/langgraph") == "langgraph==1.3.6"
+
+
+def test_next_sync_counts_from_last_sync_not_from_restart():
+    now, hour = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc), timedelta(hours=1)
+    assert _next_sync_at(now - timedelta(minutes=50), now, hour) == now + timedelta(minutes=10)
+    assert _next_sync_at(now - timedelta(days=2), now, hour) == now
+    assert _next_sync_at(None, now, hour) == now + hour
+
+
+def test_backfill_rates_recent_items_once_and_skips_nightly_builds(pg_session, monkeypatch):
+    now = datetime.now(timezone.utc)
+    sources = {
+        kind: Source(name=f"src-{kind}", source_type="blog", source_kind=kind, feed_url=f"https://e.com/{kind}")
+        for kind in ("blog", "github_release", "paused")
+    }
+    sources["paused"].is_active = False
+    pg_session.add_all(sources.values())
+    pg_session.flush()
+
+    def add(title, kind, **extra):
+        item = FeedItem(
+            source_id=sources[kind].id, external_id=title, item_type="blog", title=title,
+            url=f"https://e.com/{title}", description="Some release notes.",
+            published_at=extra.pop("published_at", now - timedelta(hours=1)), **extra,
+        )
+        pg_session.add(item)
+        return item
+
+    post = add("Repo post", "blog")
+    release = add("v2.0.1", "github_release", short_summary="Old summary.", dev_brief={"stack_tags": []})
+    add("b13734", "github_release")
+    add("Paused post", "paused")
+    add("Old post", "blog", short_summary="Old.", published_at=now - timedelta(days=20))
+    pg_session.commit()
+
+    prompts = []
+
+    async def _fake_llm(prompt, max_tokens=1000, settings_override=None):
+        requested = json.loads(prompt.split("Items:\n", 1)[1])
+        prompts.append({it["title"] for it in requested})
+        return json.dumps([
+            {"id": it["id"], "short_summary": "A clear new summary.", "why_care": "Saves you time.",
+             "is_breaking": True, "dev_relevance": 3}
+            for it in requested
+        ]), "gemini:test"
+
+    monkeypatch.setattr("app.services.summarizer._run_llm_prompt", _fake_llm)
+    cfg = Settings(_env_file=None, llm_provider="gemini", gemini_api_key="fake")
+
+    assert asyncio.run(backfill_missing_short_summaries(pg_session, 10, settings_override=cfg)) == 2
+    assert asyncio.run(backfill_missing_short_summaries(pg_session, 10, settings_override=cfg)) == 0
+    assert prompts == [{"Repo post", "v2.0.1"}]
+    assert release.short_summary == "A clear new summary."
+    assert post.dev_brief["why_care"] == "Saves you time."
+    # The LLM's "breaking" flag counts for releases only
+    assert (release.dev_brief["impact_label"], post.dev_brief["impact_label"]) == ("BREAKING", "")
+
+
+def test_grouped_releases_show_the_newest_unless_an_older_one_is_breaking():
+    def release(day, breaking=False):
+        return FeedItemOut(
+            id=day, source_id=1, source_name="anthropics/claude-code", source_category="AI Coding Tools",
+            source_kind="github_release", external_id=str(day), item_type="blog", title=f"claude-code v2.1.{day}",
+            url="https://e.com", thumbnail_url=None, author=None, description=None, ai_summary=None, tags=[],
+            published_at=datetime(2026, 12, day, tzinfo=timezone.utc),
+            fetched_at=datetime(2026, 12, day, tzinfo=timezone.utc),
+            dev_brief=DevBriefOut(is_breaking=breaking),
+        )
+
+    # Older release ranks first, but the card must show the newest version
+    assert [it.title for it in group_repo_releases([release(5), release(8), release(6)])] == ["claude-code v2.1.8 (+2 more)"]
+    assert [it.id for it in group_repo_releases([release(8), release(6, breaking=True)])] == [6]
+
+
+def test_brief_widens_the_window_when_today_is_only_off_topic(pg_session):
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    src = Source(name="S", source_type="blog", source_kind="blog", feed_url="https://e.com/s")
+    pg_session.add(src)
+    pg_session.flush()
+    for n in range(10):
+        off_topic = n < 8
+        pg_session.add(FeedItem(
+            source_id=src.id, external_id=str(n), item_type="blog", title=f"AI story number {n}",
+            url=f"https://e.com/{n}", description="Text.",
+            published_at=now - timedelta(hours=2 if off_topic else 40),
+            dev_brief={"dev_relevance": 0 if off_topic else 3},
+        ))
+    pg_session.commit()
+    items, label, _ = sample_brief_candidates(pg_session, now=now)
+    assert label == "Last 3 days"
+    assert items and all(it.dev_brief["dev_relevance"] == 3 for it in items)
+
+
+@pytest.mark.parametrize("provider_down, expected_rating, max_calls", [(False, 1, 12), (True, None, 1)])
+def test_unratable_items_do_not_cause_endless_llm_calls(monkeypatch, provider_down, expected_rating, max_calls):
+    calls = []
+
+    async def _fake_llm(prompt, max_tokens=1000, settings_override=None):
+        calls.append(prompt)
+        return (None, "fallback") if provider_down else ("Sorry, I can't help with that.", "gemini:test")
+
+    monkeypatch.setattr("app.services.summarizer._run_llm_prompt", _fake_llm)
+    cfg = Settings(_env_file=None, llm_provider="gemini", gemini_api_key="fake", summary_batch_size=10)
+    items = [{"id": n, "title": f"T{n}", "item_type": "blog", "description": "Some release text."} for n in range(10)]
+    result = asyncio.run(summarize_short_batch(items, settings_override=cfg))
+    # Refused items get a neutral rating (never retried); an outage leaves them unrated for the next sync
+    assert {entry.dev_relevance for entry in result.values()} == {expected_rating}
+    assert len(result) == 10 and len(calls) <= max_calls

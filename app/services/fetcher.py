@@ -18,7 +18,7 @@ USER_AGENT = "YouTubeAI-Aggregator/1.0 (+https://github.com/youtubeai)"
 
 TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Models": (
-        "gpt-4", "gpt-5", "o1", "o3", "o4", "claude", "sonnet", "opus", "haiku",
+        "gpt", "o1", "o3", "o4", "claude", "sonnet", "opus", "haiku",
         "gemini", "gemma", "llama", "deepseek", "qwen", "mistral", "grok",
         "model release", "new model", "open weights", "weights", "multimodal",
         "sora", "veo", "context window", "benchmark",
@@ -66,7 +66,7 @@ _SECURITY_RE = re.compile(
     re.IGNORECASE,
 )
 _NEW_MODEL_RE = re.compile(
-    r"\b(?:introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(?:gpt[-\s]?\d|claude\s+(?:opus|sonnet|haiku)|opus\s+\d|sonnet\s+\d|gemini\s+\d|llama\s+\d|deepseek[-\s]?[rv]\d|qwen\s*\d|mistral\s+\w+|grok\s+\d|o3|o4|gemma\s+\d)\b",
+    r"\b(?:introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(?:gpt[-\u2011\s]?\d|claude\s+(?:\d|opus|sonnet|haiku)|opus\s+\d|sonnet\s+\d|gemini\s+\d|llama\s+\d|deepseek[-\s]?[rv]\d|qwen\s*\d|mistral\s+\w+|grok\s+\d|o3|o4|gemma\s+\d)\b",
     re.IGNORECASE,
 )
 _NON_MODEL_LAUNCH_RE = re.compile(
@@ -250,43 +250,6 @@ def topic_relevance_score(title: str, description: str, tags: str, selected_topi
             if kw in haystack:
                 score += 1
     return score
-
-
-_TREND_STOPWORDS: set[str] = {
-    "the", "and", "for", "with", "that", "this", "from", "your", "into", "about",
-    "what", "when", "how", "why", "will", "just", "new", "more", "best", "using",
-    "build", "building", "explained", "guide", "tutorial", "update", "news", "video",
-    "models", "model", "system", "systems", "coding", "code", "open", "source",
-}
-
-_TREND_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-\.]{2,}", re.IGNORECASE)
-
-
-def detect_trending_sources(items: list[FeedItem]) -> dict[int, int]:
-    """Return {item_id: distinct_source_count} when 3+ distinct sources cover the same entity/release."""
-    token_sources: dict[str, set[int]] = {}
-    item_tokens: dict[int, set[str]] = {}
-
-    for item in items:
-        tokens = {
-            t.lower().strip(".-")
-            for t in _TREND_TOKEN_RE.findall(item.title or "")
-            if len(t.strip(".-")) >= 4 and t.lower().strip(".-") not in _TREND_STOPWORDS
-        }
-        item_tokens[item.id] = tokens
-        for tok in tokens:
-            token_sources.setdefault(tok, set()).add(item.source_id)
-
-    trending: dict[int, int] = {}
-    for item in items:
-        max_sources = 0
-        for tok in item_tokens.get(item.id, ()):
-            cnt = len(token_sources.get(tok, ()))
-            if cnt > max_sources:
-                max_sources = cnt
-        if max_sources >= 3:
-            trending[item.id] = max_sources
-    return trending
 
 
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")

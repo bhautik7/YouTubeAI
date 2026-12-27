@@ -244,8 +244,8 @@
   searchInputs.forEach((input) => {
     input.addEventListener("search", () => {
       if (input.value.trim() === "" && activeQuery !== "") {
-        const tab = urlParams.get("tab") || "videos";
-        window.location.href = tab === "videos" ? "/" : `/?tab=${encodeURIComponent(tab)}`;
+        const tab = urlParams.get("tab") || "today";
+        window.location.href = tab === "today" ? "/" : `/?tab=${encodeURIComponent(tab)}`;
       }
     });
   });
@@ -254,7 +254,7 @@
     tabLink.addEventListener("click", (e) => {
       const desktopSearch = document.getElementById("global-search");
       const currentVal = desktopSearch ? desktopSearch.value.trim() : "";
-      const targetTab = tabLink.getAttribute("data-tab-link") || "videos";
+      const targetTab = tabLink.getAttribute("data-tab-link") || "today";
       if (currentVal) {
         e.preventDefault();
         window.location.href = `/?tab=${encodeURIComponent(targetTab)}&q=${encodeURIComponent(currentVal)}`;
@@ -627,13 +627,16 @@
   const feedCountLabel = document.getElementById("feed-count-label");
   const resetNotInterestedBtn = document.getElementById("reset-not-interested-btn");
 
-  // Preserve any pre-rendered AI summaries across dynamic re-renders
+  // Keep loaded AI summaries across dynamic re-renders
   const cachedSummaries = new Map();
-  document.querySelectorAll('[id^="summary-text-"]').forEach((node) => {
-    const id = Number(node.id.replace("summary-text-", ""));
-    const txt = node.textContent.trim();
-    if (id && txt) cachedSummaries.set(id, txt);
-  });
+
+  function parseDevBrief(raw) {
+    try {
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
 
   function parseSsrFeedItems() {
     if (!feedList) return [];
@@ -652,13 +655,11 @@
         thumbnail_url: card.getAttribute("data-thumbnail-url") || null,
         short_summary: card.getAttribute("data-short-summary") || "",
         description: card.getAttribute("data-short-summary") || "",
-        ai_summary: cachedSummaries.get(id) || null,
+        dev_brief: parseDevBrief(card.getAttribute("data-dev-brief")),
         tags: tagsRaw ? tagsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
         cluster_size: Number(card.getAttribute("data-cluster-size") || 1),
         trending_sources: Number(card.getAttribute("data-cluster-size") || 0),
         published_at: card.getAttribute("data-published-at") || new Date().toISOString(),
-        is_bookmarked: card.querySelector(".bookmark-btn")?.getAttribute("data-bookmarked") === "true",
-        is_seen: card.querySelector(".seen-btn")?.getAttribute("data-seen") === "true",
       });
     });
     return items;
@@ -675,7 +676,10 @@
       const activeTab = feedRoot.getAttribute("data-active-tab") || "today";
     const STACK_STORAGE_KEY = "youtubeai_tech_stack";
     const LAST_VISIT_STORAGE_KEY = "youtubeai_last_visit";
-    const DEFAULT_PAGE_SIZE = 15;
+    const DEFAULT_PAGE_SIZE = 10;
+    const MUST_KNOW_ITEMS = 3;
+    const PREVIOUS_VISIT_STORAGE_KEY = "youtubeai_previous_visit";
+    const VISIT_GAP_MS = 30 * 60 * 1000;
     let visibleLimit = DEFAULT_PAGE_SIZE;
     let sinceLastVisitOnly = false;
 
@@ -698,11 +702,16 @@
       }
     }
 
+    // Tabs are full page loads, so a visit only ends after 30 idle minutes.
+    // Until then keep comparing against the visit before this one.
     const previousVisitMs = (() => {
       try {
-        const raw = localStorage.getItem(LAST_VISIT_STORAGE_KEY);
-        const ts = raw ? Number(raw) : 0;
-        return Number.isFinite(ts) && ts > 0 ? ts : 0;
+        const readMs = (key) => Math.max(0, Number(localStorage.getItem(key)) || 0);
+        const lastSeenMs = readMs(LAST_VISIT_STORAGE_KEY);
+        if (Date.now() - lastSeenMs > VISIT_GAP_MS) {
+          localStorage.setItem(PREVIOUS_VISIT_STORAGE_KEY, String(lastSeenMs));
+        }
+        return readMs(PREVIOUS_VISIT_STORAGE_KEY);
       } catch {
         return 0;
       }
@@ -723,6 +732,9 @@
 
     // Keep localStorage authoritative and pure client-side without touching DB.
     let rawFeedItems = ssrItems;
+    let hydrated = false; // true once the full feed (or its failure) is known
+    let fetchSeq = 0;
+    let loadFailed = false;
 
     function syncControlButtons() {
       const viewMode = readViewMode();
@@ -829,20 +841,19 @@
       if (clearStackBtn) {
         clearStackBtn.classList.toggle("hidden", selectedStacks.length === 0);
       }
+      const stackCount = document.getElementById("active-stack-count");
+      if (stackCount) {
+        stackCount.textContent = String(selectedStacks.length);
+        stackCount.classList.toggle("hidden", selectedStacks.length === 0);
+      }
 
-      // Sync Must Know Today with active search / since-last-visit (hide on search; filter dynamically on My Stack)
+      // Sync Must Know with active search / since-last-visit (hide on search; filter dynamically on My Stack)
       const mustKnowSection = document.getElementById("must-know-section");
       if (mustKnowSection) {
         const hideHero = Boolean(queryLower) || sinceLastVisitOnly;
         mustKnowSection.classList.toggle("hidden", hideHero);
       }
 
-      const IMPACT_BOOST = {
-        BREAKING: 0.25,
-        SECURITY: 0.22,
-        "NEW MODEL": 0.18,
-        "PRICE / API": 0.12,
-      };
       const isDefaultToday =
         activeTab === "today" &&
         !queryLower &&
@@ -858,6 +869,8 @@
 
         // Keep raw arXiv firehose out of the default Today developer feed
         if (isDefaultToday && item.source_kind === "arxiv") continue;
+        // Rated off-topic for developers: still in search and the other tabs, not on Today
+        if (isDefaultToday && item.dev_brief?.dev_relevance === 0) continue;
 
         const isSeen = seenSet.has(id);
         if (hideSeen && isSeen && activeTab !== "saved") continue;
@@ -904,11 +917,6 @@
           typeof item.final_score === "number"
             ? item.final_score
             : fallbackRecencyScore(item.published_at);
-
-        const impLabel = item.dev_brief && item.dev_brief.impact_label ? item.dev_brief.impact_label : "";
-        if (impLabel && IMPACT_BOOST[impLabel]) {
-          score += IMPACT_BOOST[impLabel];
-        }
 
         for (const topic of interests) {
           if (tagsLower.includes(topic)) {
@@ -1103,29 +1111,23 @@
         );
       }
 
-      // Prefix bare semver release titles (e.g. "v2.25.0") with short repo name for scannability
-      let displayTitle = item.title || "Untitled";
-      if (
-        item.source_kind === "github_release" &&
-        /^v?\d+\.\d+/i.test(displayTitle.trim()) &&
-        item.source_name
-      ) {
-        const repoShort = String(item.source_name).split("/").pop();
-        if (repoShort && !displayTitle.toLowerCase().includes(repoShort.toLowerCase())) {
-          displayTitle = `${repoShort} · ${displayTitle}`;
-        }
-      }
-
+      const displayTitle = item.title || "Untitled";
       const titleLink = el(
         "a",
-        "card-link min-w-0 flex-1 truncate text-sm font-medium text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400",
+        "card-link block truncate text-sm font-medium text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400",
         displayTitle
       );
       titleLink.href = safeHttpUrl(item.url);
       titleLink.target = "_blank";
       titleLink.rel = "noopener noreferrer";
       titleLink.title = displayTitle;
-      left.appendChild(titleLink);
+      const titleWrap = el("div", "min-w-0 flex-1");
+      titleWrap.appendChild(titleLink);
+      const reason = item.dev_brief?.why_care || item.short_summary || "";
+      if (reason) {
+        titleWrap.appendChild(el("p", "mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400", reason));
+      }
+      left.appendChild(titleWrap);
 
       const meta = el("div", "hidden shrink-0 items-center gap-2 sm:flex");
       meta.appendChild(
@@ -1373,32 +1375,32 @@
       if (!mustKnowList || !mustKnowHeading) return new Set();
 
       const stacks = readSelectedStacks();
-      if (stacks.length === 0) {
-        mustKnowHeading.textContent = "🔥 Must Know Today";
-        if (initialMustKnowNodes.length > 0) {
-          mustKnowList.replaceChildren(...initialMustKnowNodes.map((n) => n.cloneNode(true)));
-          const ids = new Set();
-          initialMustKnowNodes.forEach((n) => {
-            const rawId = Number(n.getAttribute && n.getAttribute("data-item-id"));
-            if (rawId) ids.add(rawId);
-          });
-          if (mustKnowSection && !currentQuery && !sinceLastVisitOnly) {
-            mustKnowSection.classList.remove("hidden");
-          }
-          return ids;
+      // Server picks are only valid for the window the page was loaded with
+      const hiddenIds = new Set(readNotInterested().ids);
+      const nodes = initialMustKnowNodes.filter((n) => !hiddenIds.has(Number(n.getAttribute("data-item-id"))));
+      if (stacks.length === 0 && currentDays === initialDays && nodes.length > 0) {
+        mustKnowHeading.textContent = "🔥 Must Know";
+        mustKnowList.replaceChildren(...nodes.map((n) => n.cloneNode(true)));
+        if (mustKnowSection && !currentQuery && !sinceLastVisitOnly) {
+          mustKnowSection.classList.remove("hidden");
         }
-        return new Set();
+        return new Set(nodes.map((n) => Number(n.getAttribute("data-item-id"))));
       }
 
-      mustKnowHeading.textContent = `🔥 Must Know Today · ${stacks.join(", ")}`;
+      mustKnowHeading.textContent = ["🔥 Must Know", stacks.join(", ")].filter(Boolean).join(" · ");
       const picked = [];
       const seenSources = new Set();
-      for (const it of personalized) {
+      // Same rule as the server: "act on it" items first, unrated ones as a last resort
+      const relevance = (it) => it.dev_brief?.dev_relevance ?? null;
+      const candidates = personalized
+        .filter((it) => ![0, 1].includes(relevance(it)))
+        .sort((a, b) => (relevance(b) || 0) - (relevance(a) || 0));
+      for (const it of candidates) {
         const src = String(it.source_name || "").toLowerCase();
         if (src && seenSources.has(src)) continue;
         if (src) seenSources.add(src);
         picked.push(it);
-        if (picked.length >= 5) break;
+        if (picked.length >= MUST_KNOW_ITEMS) break;
       }
 
       if (picked.length === 0) {
@@ -1411,11 +1413,10 @@
 
       const ids = new Set();
       const frag = document.createDocumentFragment();
-      picked.forEach((mk, idx) => {
+      picked.forEach((mk) => {
         if (mk.id) ids.add(Number(mk.id));
-        const li = el("li", "flex items-start gap-2.5 rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5 transition hover:border-zinc-200 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:hover:border-zinc-700");
+        const li = el("li", "flex items-start gap-2.5");
         li.setAttribute("data-item-id", String(mk.id || ""));
-        li.appendChild(el("span", "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-500/10 font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400", String(idx + 1)));
         const body = el("div", "min-w-0 flex-1");
         const topRow = el("div", "flex flex-wrap items-center gap-1.5");
         const imp = mk.dev_brief && mk.dev_brief.impact_label ? mk.dev_brief.impact_label : "";
@@ -1433,6 +1434,11 @@
         a.rel = "noopener noreferrer";
         topRow.appendChild(a);
         topRow.appendChild(el("span", "font-mono text-xs text-zinc-600 dark:text-zinc-300", `· ${mk.source_name || ""}`));
+        if (mk.published_at) {
+          const when = el("time", "relative-time font-mono text-xs text-zinc-600 dark:text-zinc-300", formatShortDate(mk.published_at));
+          when.setAttribute("datetime", mk.published_at);
+          topRow.appendChild(when);
+        }
         body.appendChild(topRow);
         const line = (mk.dev_brief && mk.dev_brief.why_care) || mk.short_summary || mk.description || "";
         if (line) {
@@ -1443,6 +1449,34 @@
       });
       mustKnowList.replaceChildren(frag);
       return ids;
+    }
+
+    // Re-rendering replaces every card: carry open summaries and keyboard focus over to the new ones
+    function captureCardState() {
+      const openBoxes = Array.from(feedList.querySelectorAll('[id^="summary-overlay-"]')).filter(
+        (box) => !box.classList.contains("hidden")
+      );
+      const focused = document.activeElement?.closest("#feed-list") ? document.activeElement : null;
+      const attr = ["data-bookmark-id", "data-seen-id", "data-not-interested-id", "data-summarize-id"].find(
+        (name) => focused && focused.hasAttribute(name)
+      );
+      const focusedId = attr ? focused.getAttribute(attr) : "";
+      const focusedIndex = attr ? Array.from(feedList.querySelectorAll(`[${attr}]`)).indexOf(focused) : -1;
+
+      return () => {
+        openBoxes.forEach((box) => {
+          const fresh = document.getElementById(box.id);
+          if (!fresh) return;
+          fresh.replaceWith(box); // same node, so a summary still loading lands in it
+          const trigger = feedList.querySelector(`.summarize-btn[data-summarize-id="${box.id.replace("summary-overlay-", "")}"]`);
+          if (trigger) trigger.textContent = "Hide";
+        });
+        if (!attr) return;
+        const sameKind = feedList.querySelectorAll(`[${attr}]`);
+        const target =
+          feedList.querySelector(`[${attr}="${focusedId}"]`) || sameKind[Math.min(focusedIndex, sameKind.length - 1)];
+        if (target) target.focus({ preventScroll: true });
+      };
     }
 
     function renderFeed() {
@@ -1467,8 +1501,12 @@
       const loadMoreBtn = document.getElementById("load-more-btn");
 
       if (feedCountLabel) {
-        if (feedItems.length > visibleLimit) {
+        if (!hydrated) {
+          feedCountLabel.textContent = "";
+        } else if (feedItems.length > visibleLimit) {
           feedCountLabel.textContent = `${visibleLimit} of ${feedItems.length}`;
+        } else if (heroVisible && feedItems.length === 0) {
+          feedCountLabel.textContent = "";
         } else {
           feedCountLabel.textContent = `${feedItems.length} ${feedItems.length === 1 ? "item" : "items"}`;
         }
@@ -1479,21 +1517,24 @@
         feedList.classList.add("hidden");
         if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
         if (feedEmptyState) {
-          feedEmptyState.classList.remove("hidden");
+          // Everything that matched is already listed in Must Know, so there is nothing to apologise for
+          feedEmptyState.classList.toggle("hidden", heroVisible);
           if (feedEmptyText) {
             const winLabel = currentDays === 1 ? "24 hours" : `${currentDays} days`;
-            if (activeTab === "saved") {
+            if (!hydrated) {
+              feedEmptyText.textContent = "Loading…";
+            } else if (loadFailed) {
+              feedEmptyText.textContent = "Couldn't load items. Check your connection and reload the page.";
+            } else if (activeTab === "saved") {
               feedEmptyText.textContent = "No saved items yet. Click the bookmark icon on any card or row to save it locally.";
             } else if (activeTab === "breaking") {
               feedEmptyText.textContent = `No breaking changes in the last ${winLabel}.`;
             } else if (activeTab === "videos") {
-              feedEmptyText.textContent = `No videos uploaded in the last ${winLabel}. Try switching to 7d or 30d.`;
+              feedEmptyText.textContent = `No full-length videos in the last ${winLabel}. Shorts are left out. Try 7d or 14d.`;
             } else if (activeTab === "coding") {
-              feedEmptyText.textContent = `No AI coding tool updates in the last ${winLabel}. Try switching to 7d or 30d.`;
+              feedEmptyText.textContent = `No AI coding tool updates in the last ${winLabel}. Try switching to 7d or 14d.`;
             } else if (activeTab === "repos") {
-              feedEmptyText.textContent = `No repo releases or trending repos in the last ${winLabel}. Try switching to 7d or 30d.`;
-            } else if (heroVisible && personalized.length > 0) {
-              feedEmptyText.textContent = "All matching items are highlighted in Must Know Today above.";
+              feedEmptyText.textContent = `No repo releases or trending repos in the last ${winLabel}. Try switching to 7d or 14d.`;
             } else {
               feedEmptyText.textContent = `No items match your current filters in the last ${winLabel}. Try expanding the time window or resetting filters.`;
             }
@@ -1519,11 +1560,13 @@
       visibleItems.forEach((item) => {
         frag.appendChild(viewMode === "compact" ? buildCompactRow(item) : buildCardItem(item));
       });
+      const restoreCardState = captureCardState();
       feedList.replaceChildren(frag);
-      formatRelativeTimes(feedList);
+      restoreCardState();
+      formatRelativeTimes(document);
 
       if (loadMoreWrap && loadMoreBtn) {
-        const remaining = feedItems.length - visibleItems.length;
+        const remaining = hydrated ? feedItems.length - visibleItems.length : 0;
         if (remaining > 0) {
           loadMoreBtn.textContent = `Show more (${remaining} more)`;
           loadMoreWrap.classList.remove("hidden");
@@ -1533,29 +1576,22 @@
       }
     }
 
-    async function fetchAndRenderFeed() {
+    async function fetchJsonList(url) {
+      try {
+        const res = await fetch(url);
+        const data = res.ok ? await res.json() : null;
+        return Array.isArray(data) ? data : null;
+      } catch {
+        return null;
+      }
+    }
+
+    // Full item list for the active tab, or null when the API is unreachable
+    async function loadFeedItems() {
       if (activeTab === "saved") {
         const savedIds = readIdList(STORAGE_KEYS.saved);
-        if (savedIds.length === 0) {
-          rawFeedItems = [];
-          renderFeed();
-          return;
-        }
-        try {
-          const res = await fetch(`/api/items?ids=${encodeURIComponent(savedIds.join(","))}&limit=200`);
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data)) {
-              rawFeedItems = data;
-              renderFeed();
-              return;
-            }
-          }
-        } catch {
-          // fallback to SSR if available
-        }
-        renderFeed();
-        return;
+        if (savedIds.length === 0) return [];
+        return fetchJsonList(`/api/items?ids=${encodeURIComponent(savedIds.join(","))}&limit=200`);
       }
 
       const fetchLimit = ["coding", "repos", "breaking"].includes(activeTab) ? "250" : "100";
@@ -1564,39 +1600,26 @@
       else if (activeTab === "blogs") params.set("item_type", "blog");
       if (currentQuery) params.set("q", currentQuery);
 
-      try {
-        const rankedRes = await fetch(`/api/feed/ranked?${params.toString()}`);
-        if (rankedRes.ok) {
-          const rankedData = await rankedRes.json();
-          if (Array.isArray(rankedData) && rankedData.length > 0) {
-            rawFeedItems = rankedData;
-            renderFeed();
-            return;
-          }
-        }
-      } catch {
-        // fallback below
-      }
+      const ranked = await fetchJsonList(`/api/feed/ranked?${params.toString()}`);
+      if (ranked && ranked.length > 0) return ranked;
+      return fetchJsonList(`/api/items?${params.toString()}`);
+    }
 
-      try {
-        const itemsRes = await fetch(`/api/items?${params.toString()}`);
-        if (itemsRes.ok) {
-          const itemsData = await itemsRes.json();
-          if (Array.isArray(itemsData)) {
-            if (itemsData.length > 0 || currentDays !== initialDays || ssrItems.length === 0) {
-              rawFeedItems = itemsData;
-            }
-            renderFeed();
-            return;
-          }
-        }
-      } catch {
-        // fallback to SSR
-      }
+    async function fetchAndRenderFeed() {
+      const seq = ++fetchSeq;
+      const requestedDays = currentDays;
+      const items = await loadFeedItems();
+      if (seq !== fetchSeq) return; // a newer request superseded this one
 
-      if (currentDays !== initialDays) {
-        rawFeedItems = [];
+      const onInitialWindow = requestedDays === initialDays;
+      if (items && (items.length > 0 || activeTab === "saved" || !onInitialWindow)) {
+        rawFeedItems = items;
+      } else {
+        // Empty or failed: server-rendered items are only right for the initial window
+        rawFeedItems = onInitialWindow ? ssrItems : [];
       }
+      loadFailed = items === null;
+      hydrated = true;
       renderFeed();
     }
 

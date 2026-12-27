@@ -2,12 +2,13 @@
 
 import hmac
 import ipaddress
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.config import get_settings
 from app.models import FeedItem, RankedFeedCache, Source
@@ -15,6 +16,7 @@ from app.schemas import DashboardStats, DevBriefOut, FeedItemOut, RankedFeedItem
 from app.services.fetcher import (
     extract_hn_comments,
     is_ai_relevant,
+    is_company_or_hardware_fluff,
     is_noisy_release,
     is_youtube_short,
     strip_hn_boilerplate,
@@ -137,6 +139,14 @@ def parse_ids_param(ids: str | None) -> list[int]:
     return parsed
 
 
+def _release_title(title: str, source_name: str) -> str:
+    """'v0.36.0' from vllm-project/vllm -> 'vllm v0.36.0'."""
+    repo = source_name.split("/")[-1]
+    if re.search(r"\d+\.\d+", title) and repo.lower() not in title.lower():
+        return f"{repo} {title}"
+    return title
+
+
 def serialize_item(
     item: FeedItem,
     trending_sources: int = 0,
@@ -168,6 +178,9 @@ def serialize_item(
         url=item.url,
         stored=getattr(item, "dev_brief", None),
     )
+    # Unrated business news is "good to know" at best; set here so the page and app.js agree
+    if dev_brief_dict["dev_relevance"] is None and is_company_or_hardware_fluff(item.title, clean_desc or ""):
+        dev_brief_dict["dev_relevance"] = 1
 
     return FeedItemOut(
         id=item.id,
@@ -177,7 +190,7 @@ def serialize_item(
         source_kind=source_kind,
         external_id=item.external_id,
         item_type=item.item_type,
-        title=item.title,
+        title=_release_title(item.title, source_name) if source_kind == "github_release" else item.title,
         url=item.url,
         thumbnail_url=item.thumbnail_url,
         author=item.author,
@@ -251,7 +264,13 @@ def query_ranked_items(
     if has_cache:
         query = (
             db.query(RankedFeedCache)
-            .options(joinedload(RankedFeedCache.item).joinedload(FeedItem.source))
+            .options(
+                joinedload(RankedFeedCache.item).options(
+                    joinedload(FeedItem.source),
+                    defer(FeedItem.embedding),
+                    defer(FeedItem.search_tsv),
+                )
+            )
             .join(FeedItem, RankedFeedCache.item_id == FeedItem.id)
             .join(Source, FeedItem.source_id == Source.id)
         )

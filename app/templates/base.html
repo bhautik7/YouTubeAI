@@ -74,26 +74,16 @@
     .no-scrollbar::-webkit-scrollbar {
       display: none;
     }
-    @media (max-width: 1200px) {
-      .filters-menu {
-        position: fixed !important;
-        right: 1rem !important;
-        left: auto !important;
-        top: 7.5rem !important;
-        width: min(20rem, calc(100vw - 2rem)) !important;
-        max-width: calc(100vw - 2rem) !important;
-        z-index: 40;
-      }
-    }
+    /* On phones the menu spans the toolbar instead of hanging off the button */
     @media (max-width: 640px) {
-      .filters-menu {
-        position: fixed !important;
-        left: 16px !important;
-        right: 16px !important;
-        top: 8.5rem !important;
-        width: auto !important;
-        max-width: none !important;
-        z-index: 40;
+      #filters-menu-details {
+        position: static;
+      }
+      #filters-menu-details .filters-menu {
+        top: 100%;
+        left: 0;
+        width: auto;
+        max-width: none;
       }
     }
   </style>

@@ -2,10 +2,12 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from pydantic import ValidationError
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import Settings, get_settings
@@ -159,13 +161,22 @@ async def summarize_daily_brief(
     return "\n".join(fallback_lines), "fallback"
 
 
+# Existing items this recent are rated once after an upgrade; older ones age out of the feed
+_RERATE_WINDOW_DAYS = 7
+
 SHORT_SUMMARY_BATCH_PROMPT = """Summarize each AI item below for software developers.
 
 Strict rules:
 - Summarize ONLY from the provided "content" (transcript or description). NEVER summarize from title alone.
 - Return ONLY a valid JSON array matching:
-  [{{"id": <int>, "short_summary": "<1-line factual summary, 10-180 chars>", "why_care": "<1 line: why a software developer should care, <=180 chars>", "what_changed": "<1 line: concrete change or release, <=160 chars>", "how_to_use": "<optional short practical tip or command, <=140 chars>", "is_breaking": <true|false>}}]
+  [{{"id": <int>, "short_summary": "<1-line factual summary, 10-180 chars>", "why_care": "<1 line: why a software developer should care, <=180 chars>", "what_changed": "<1 line: concrete change or release, <=160 chars>", "how_to_use": "<optional short practical tip or command, <=140 chars>", "is_breaking": <true|false>, "dev_relevance": <0|1|2|3>}}]
 - Include every requested "id" as an integer.
+- "dev_relevance" rates usefulness to a working software developer:
+  3 = act on it soon: new model or API, breaking change, security issue, major release of a developer tool
+  2 = useful: technique, tutorial, tool, benchmark, or routine release
+  1 = AI industry news that is good to know but changes nothing in daily work
+  0 = entertainment, holiday content, marketing or customer story, finance, politics, or off-topic
+- Leave "why_care" empty when there is no concrete reason for a developer. Never write a generic one.
 - Plain technical English, active voice, no hype, no markdown, no newlines inside values.
 
 Items:
@@ -262,6 +273,7 @@ def derive_dev_brief(
         "impact_label": impact_label,
         "install_cmd": install_cmd,
         "stack_tags": stack_tags,
+        "dev_relevance": base.get("dev_relevance"),
     }
 
 def _extract_video_id(item: dict) -> str | None:
@@ -339,7 +351,10 @@ def _parse_batch_summary_entries(raw_text: str, allowed_ids: set[int]) -> dict[i
         candidate = dict(entry)
         for field in ("short_summary", "why_care", "what_changed", "how_to_use"):
             if isinstance(candidate.get(field), str):
-                candidate[field] = _WS_RE.sub(" ", candidate[field]).strip()
+                candidate[field] = _WS_RE.sub(" ", candidate[field]).strip()[:240]
+        if candidate.get("dev_relevance") not in (0, 1, 2, 3):
+            candidate["dev_relevance"] = 1  # rated by the LLM, but unusable: treat as neutral
+        candidate["is_breaking"] = candidate.get("is_breaking") is True
         try:
             validated = BatchSummaryItem.model_validate(candidate)
         except ValidationError:
@@ -349,18 +364,11 @@ def _parse_batch_summary_entries(raw_text: str, allowed_ids: set[int]) -> dict[i
     return valid
 
 
-def _parse_batch_summary_response(raw_text: str, allowed_ids: set[int]) -> dict[int, str]:
-    """Backward-compatible wrapper returning id -> short_summary."""
-    return {
-        item_id: entry.short_summary
-        for item_id, entry in _parse_batch_summary_entries(raw_text, allowed_ids).items()
-    }
-
-
 async def _request_batch_summaries(
     batch: list[dict],
     settings: Settings,
-) -> dict[int, str]:
+) -> dict[int, BatchSummaryItem] | None:
+    """Return parsed entries by id, or None when no provider answered."""
     payload_items = [
         {
             "id": it["id"],
@@ -374,19 +382,19 @@ async def _request_batch_summaries(
     prompt = SHORT_SUMMARY_BATCH_PROMPT.format(
         items_json=json.dumps(payload_items, ensure_ascii=False)
     )
-    max_tokens = min(2400, max(500, 140 * len(batch)))
+    max_tokens = min(6000, max(500, 260 * len(batch)))
     raw_text, _ = await _run_llm_prompt(prompt, max_tokens=max_tokens, settings_override=settings)
     if not raw_text:
-        return {}
+        return None
     allowed_ids = {it["id"] for it in batch}
-    return _parse_batch_summary_response(raw_text, allowed_ids)
+    return _parse_batch_summary_entries(raw_text, allowed_ids)
 
 
 async def summarize_short_batch(
     items: list[dict],
     settings_override: Settings | None = None,
-) -> dict[int, str]:
-    """Generate batched 1-line short summaries from transcript or description (never title alone)."""
+) -> dict[int, BatchSummaryItem]:
+    """Summarize and rate items in batches from transcript or description (never title alone)."""
     if not items:
         return {}
 
@@ -429,27 +437,29 @@ async def summarize_short_batch(
         return {}
 
     if not settings.has_llm_key:
-        results: dict[int, str] = {}
+        results: dict[int, BatchSummaryItem] = {}
         for it in eligible:
             fb = _fallback_short_summary(it["content"])
             if fb:
-                results[it["id"]] = fb
+                results[it["id"]] = BatchSummaryItem(id=it["id"], short_summary=fb)
         return results
 
-    results: dict[int, str] = {}
+    results: dict[int, BatchSummaryItem] = {}
     batch_size = max(1, int(settings.summary_batch_size))
     max_retries = max(0, int(settings.max_summary_retries))
+    provider_down = False  # stop calling for this run; unrated items get another chance next sync
 
     for start in range(0, len(eligible), batch_size):
         batch = eligible[start : start + batch_size]
         batch_by_id = {it["id"]: it for it in batch}
 
-        partial = await _request_batch_summaries(batch, settings)
-        results.update(partial)
+        partial = None if provider_down else await _request_batch_summaries(batch, settings)
+        provider_down = partial is None
+        results.update(partial or {})
 
         missing_ids = [it["id"] for it in batch if it["id"] not in results]
         for attempt in range(max_retries):
-            if not missing_ids:
+            if not missing_ids or provider_down:
                 break
             missing_items = [batch_by_id[mid] for mid in missing_ids]
             # Retry missing items together first; final retry runs per-item so one malformed record never blocks others
@@ -457,13 +467,18 @@ async def summarize_short_batch(
             for sub_start in range(0, len(missing_items), sub_size):
                 sub_batch = missing_items[sub_start : sub_start + sub_size]
                 retry_partial = await _request_batch_summaries(sub_batch, settings)
+                if retry_partial is None:
+                    provider_down = True
+                    break
                 results.update(retry_partial)
             missing_ids = [mid for mid in missing_ids if mid not in results]
 
         for mid in missing_ids:
             fb = _fallback_short_summary(batch_by_id[mid]["content"])
             if fb:
-                results[mid] = fb
+                # The LLM answered but could not handle this item: rate it neutral so it is not retried forever
+                rating = None if provider_down else 1
+                results[mid] = BatchSummaryItem(id=mid, short_summary=fb, dev_relevance=rating)
 
     return results
 
@@ -474,9 +489,23 @@ async def backfill_missing_short_summaries(
     item_ids: list[int] | None = None,
     settings_override: Settings | None = None,
 ) -> int:
-    """Populate FeedItem.short_summary for items missing it, prioritizing item_ids if provided."""
+    """Summarize and rate items missing a summary (or, with an LLM, a recent item's rating)."""
     if limit <= 0:
         return 0
+
+    settings = settings_override or get_settings()
+    needs_work = FeedItem.short_summary.is_(None)
+    if settings.has_llm_key:
+        rerate_cutoff = datetime.now(timezone.utc) - timedelta(days=_RERATE_WINDOW_DAYS)
+        needs_work = or_(
+            needs_work,
+            and_(
+                FeedItem.published_at >= rerate_cutoff,
+                FeedItem.dev_brief["dev_relevance"].astext.is_(None),
+            ),
+        )
+    # Posts without body text can't be summarized; skip them so they don't eat the limit every sync
+    has_content = or_(FeedItem.item_type == "video", func.length(func.coalesce(FeedItem.description, "")) > 0)
 
     selected_rows: list[FeedItem] = []
     seen_ids: set[int] = set()
@@ -485,7 +514,7 @@ async def backfill_missing_short_summaries(
         prioritized = (
             db.query(FeedItem)
             .options(joinedload(FeedItem.source))
-            .filter(FeedItem.id.in_(item_ids), FeedItem.short_summary.is_(None))
+            .filter(FeedItem.id.in_(item_ids), needs_work, has_content)
             .order_by(FeedItem.published_at.desc())
             .limit(limit)
             .all()
@@ -499,14 +528,17 @@ async def backfill_missing_short_summaries(
         extra_query = (
             db.query(FeedItem)
             .options(joinedload(FeedItem.source))
-            .filter(FeedItem.short_summary.is_(None))
+            .filter(needs_work, has_content, FeedItem.source.has(is_active=True))
         )
         if seen_ids:
             extra_query = extra_query.filter(FeedItem.id.notin_(seen_ids))
-        extra_rows = (
-            extra_query.order_by(FeedItem.published_at.desc()).limit(remaining).all()
-        )
-        selected_rows.extend(extra_rows)
+        # Nightly/CI builds never reach the feed, so don't spend LLM quota on them
+        extra_rows = extra_query.order_by(FeedItem.published_at.desc()).limit(remaining * 10).all()
+        useful = [
+            row for row in extra_rows
+            if not is_noisy_release(row.title, row.source.source_kind if row.source else "")
+        ]
+        selected_rows.extend(useful[:remaining])
 
     if not selected_rows:
         return 0
@@ -530,15 +562,27 @@ async def backfill_missing_short_summaries(
 
     updated = 0
     row_by_id = {row.id: row for row in selected_rows}
-    for item_id, short_summary in summaries.items():
+    for item_id, entry in summaries.items():
         row = row_by_id.get(item_id)
-        if row is not None and short_summary:
-            row.short_summary = short_summary
-            if row.dev_brief is None:
+        if row is not None:
+            rated = entry.dev_relevance is not None
+            if rated or not row.short_summary:
+                row.short_summary = entry.short_summary
+            if rated or row.dev_brief is None:
                 row.dev_brief = derive_dev_brief(
                     title=row.title,
                     description=row.description or "",
-                    short_summary=short_summary,
+                    short_summary=row.short_summary,
+                    # The LLM over-reports "is_breaking"; trust it only on important releases
+                    stored={
+                        **entry.model_dump(exclude={"id", "short_summary", "is_breaking"}),
+                        "is_breaking": (
+                            entry.is_breaking
+                            and entry.dev_relevance == 3
+                            and row.source is not None
+                            and row.source.source_kind == "github_release"
+                        ),
+                    },
                     source_name=row.source.name if row.source else (row.author or ""),
                     source_kind=row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog"),
                     url=row.url,
