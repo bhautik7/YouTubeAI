@@ -21,6 +21,7 @@ from app.schemas import FeedItemOut
 from app.services.brief import get_stored_daily_brief
 from app.services.fetcher import (
     INTEREST_TOPICS,
+    TECH_STACK_OPTIONS,
     is_ai_relevant,
     is_youtube_short,
     topic_relevance_score,
@@ -36,7 +37,7 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 @router.get("/", response_class=HTMLResponse)
 def dashboard_page(
     request: Request,
-    tab: str = Query(default="videos", pattern="^(videos|blogs|saved)$"),
+    tab: str = Query(default="today", pattern="^(today|videos|blogs|saved)$"),
     days: int = Query(default=7, ge=1, le=30),
     q: str = Query(default=""),
     topics: str = Query(default=""),
@@ -135,8 +136,20 @@ def dashboard_page(
 
     videos: list[FeedItemOut] = []
     blogs: list[FeedItemOut] = []
+    today_items: list[FeedItemOut] = []
 
-    if tab == "saved":
+    if tab == "today":
+        today_cutoff = now - timedelta(days=days)
+        in_window = [
+            FeedItemOut.model_validate(r.model_dump())
+            for r in ranked_models
+            if r.published_at >= today_cutoff
+        ]
+        # Auto-expand window if current window is sparse so homepage is never empty
+        if len(in_window) < 6 and len(ranked_models) > len(in_window):
+            in_window = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
+        today_items = deduplicate_feed_items(in_window)[:36]
+    elif tab == "saved":
         saved_query = (
             db.query(FeedItem)
             .options(joinedload(FeedItem.source))
@@ -189,10 +202,16 @@ def dashboard_page(
     ranked_items = [r.model_dump(mode="json") for r in ranked_models]
     brief = get_stored_daily_brief(db)
 
+    must_know = today_items[:5] if today_items else [
+        FeedItemOut.model_validate(r.model_dump()) for r in ranked_models[:5]
+    ]
+
     return templates.TemplateResponse(
         request=request,
         name="index.html",
         context={
+            "today_items": today_items,
+            "must_know": must_know,
             "videos": videos,
             "blogs": blogs,
             "ranked_items": ranked_items,
@@ -203,6 +222,7 @@ def dashboard_page(
             "q": q,
             "hide_seen": hide_seen,
             "interest_topics": INTEREST_TOPICS,
+            "tech_stack_options": TECH_STACK_OPTIONS,
             "selected_topics": selected_topics,
             "page_loaded_at": now.isoformat(),
         },

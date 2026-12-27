@@ -40,6 +40,7 @@ def _ensure_pg_schema(conn: Connection) -> None:
     statements = [
         "ALTER TABLE sources ADD COLUMN IF NOT EXISTS source_kind VARCHAR(30) NOT NULL DEFAULT 'blog'",
         "ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS short_summary TEXT",
+        "ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS dev_brief JSONB",
         "ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS has_pubdate BOOLEAN NOT NULL DEFAULT TRUE",
         "ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS hn_points INTEGER",
         "ALTER TABLE feed_items ADD COLUMN IF NOT EXISTS embedding vector(768)",

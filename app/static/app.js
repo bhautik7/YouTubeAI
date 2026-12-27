@@ -667,7 +667,48 @@
   }
 
   if (feedRoot && feedList) {
-    const activeTab = feedRoot.getAttribute("data-active-tab") || "videos";
+      const activeTab = feedRoot.getAttribute("data-active-tab") || "today";
+    const STACK_STORAGE_KEY = "youtubeai_tech_stack";
+    const LAST_VISIT_STORAGE_KEY = "youtubeai_last_visit";
+    let sinceLastVisitOnly = false;
+
+    function readSelectedStacks() {
+      try {
+        const raw = localStorage.getItem(STACK_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((s) => typeof s === "string" && s.trim()) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function writeSelectedStacks(stacks) {
+      try {
+        if (!stacks.length) localStorage.removeItem(STACK_STORAGE_KEY);
+        else localStorage.setItem(STACK_STORAGE_KEY, JSON.stringify(stacks));
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const previousVisitMs = (() => {
+      try {
+        const raw = localStorage.getItem(LAST_VISIT_STORAGE_KEY);
+        const ts = raw ? Number(raw) : 0;
+        return Number.isFinite(ts) && ts > 0 ? ts : 0;
+      } catch {
+        return 0;
+      }
+    })();
+
+    // Record visit timestamp after user spends a few seconds on the page
+    setTimeout(() => {
+      try {
+        localStorage.setItem(LAST_VISIT_STORAGE_KEY, String(Date.now()));
+      } catch {
+        // ignore storage errors
+      }
+    }, 8000);
     const initialDays = Number(feedRoot.getAttribute("data-days") || 7);
     let currentDays = initialDays;
     const currentQuery = (feedRoot.getAttribute("data-q") || "").trim();
@@ -747,6 +788,40 @@
       const downTags = new Set(notInterested.tags.map((t) => t.toLowerCase()));
 
       const queryLower = currentQuery.toLowerCase();
+      const selectedStacks = readSelectedStacks().map((s) => s.toLowerCase());
+
+      // Update Since Last Visit badge count
+      const sinceBtn = document.getElementById("since-last-visit-btn");
+      const sinceBadge = document.getElementById("since-last-visit-count");
+      if (sinceBtn && sinceBadge) {
+        const missedCount = previousVisitMs
+          ? items.filter((it) => new Date(it.published_at || 0).getTime() > previousVisitMs).length
+          : 0;
+        if (missedCount > 0) {
+          sinceBadge.textContent = String(missedCount);
+          sinceBadge.classList.remove("hidden");
+        } else {
+          sinceBadge.classList.add("hidden");
+        }
+        sinceBtn.setAttribute("aria-pressed", sinceLastVisitOnly ? "true" : "false");
+        sinceBtn.className = sinceLastVisitOnly
+          ? "inline-flex items-center gap-1.5 rounded-md border border-blue-500 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition dark:border-blue-400 dark:bg-blue-500/15 dark:text-blue-300"
+          : "inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-blue-400 dark:hover:text-blue-400";
+      }
+
+      // Sync My Tech Stack chip styling
+      document.querySelectorAll(".stack-btn").forEach((btn) => {
+        const st = (btn.getAttribute("data-stack-btn") || "").toLowerCase();
+        const active = selectedStacks.includes(st);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.className = active
+          ? "stack-btn rounded-full border border-blue-500 bg-blue-500/10 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 transition dark:border-blue-400 dark:bg-blue-500/15 dark:text-blue-300"
+          : "stack-btn rounded-full border border-zinc-200/90 bg-white px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-blue-400 dark:hover:text-blue-300";
+      });
+      const clearStackBtn = document.getElementById("clear-stack-btn");
+      if (clearStackBtn) {
+        clearStackBtn.classList.toggle("hidden", selectedStacks.length === 0);
+      }
 
       const scored = [];
       for (const item of items) {
@@ -757,8 +832,24 @@
         const isSeen = seenSet.has(id);
         if (hideSeen && isSeen && activeTab !== "saved") continue;
 
+        if (sinceLastVisitOnly && previousVisitMs > 0) {
+          const pubMs = new Date(item.published_at || 0).getTime();
+          if (pubMs <= previousVisitMs) continue;
+        }
+
         const tags = Array.isArray(item.tags) ? item.tags : [];
         const tagsLower = tags.map((t) => String(t).toLowerCase());
+        const itemStacks = Array.isArray(item.dev_brief?.stack_tags)
+          ? item.dev_brief.stack_tags.map((s) => String(s).toLowerCase())
+          : [];
+
+        if (selectedStacks.length > 0 && activeTab !== "saved") {
+          const hay = `${item.title || ""} ${item.short_summary || ""} ${item.source_name || ""} ${tags.join(" ")}`.toLowerCase();
+          const stackHit = selectedStacks.some(
+            (st) => itemStacks.includes(st) || hay.includes(st.split(" ")[0])
+          );
+          if (!stackHit) continue;
+        }
 
         if (activeTab === "saved" && queryLower) {
           const hay = `${item.title || ""} ${item.short_summary || ""} ${item.description || ""} ${item.source_name || ""} ${tags.join(" ")}`.toLowerCase();
@@ -1129,6 +1220,47 @@
         card.appendChild(el("p", "mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400", blurb));
       }
 
+      if (item.dev_brief && item.dev_brief.why_care) {
+        const whyBox = el(
+          "div",
+          "mt-2.5 rounded-lg border border-blue-500/20 bg-blue-500/[0.04] px-2.5 py-2 text-[11px] leading-snug text-zinc-700 dark:border-blue-400/20 dark:bg-blue-500/[0.07] dark:text-zinc-300"
+        );
+        whyBox.appendChild(el("span", "font-semibold text-blue-700 dark:text-blue-300", "Why you should care: "));
+        whyBox.appendChild(document.createTextNode(item.dev_brief.why_care));
+        card.appendChild(whyBox);
+      }
+
+      if (item.dev_brief && (item.dev_brief.what_changed || item.dev_brief.how_to_use || item.dev_brief.install_cmd)) {
+        const details = el("details", "mt-2 text-[11px] text-zinc-600 dark:text-zinc-400");
+        details.appendChild(
+          el("summary", "cursor-pointer font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200", "⚡ What changed & how to use it")
+        );
+        const body = el("div", "mt-1.5 space-y-1.5 rounded-lg bg-zinc-50 p-2.5 dark:bg-zinc-900/70");
+        if (item.dev_brief.what_changed) {
+          const p = el("p");
+          p.appendChild(el("span", "font-semibold text-zinc-800 dark:text-zinc-200", "Changed: "));
+          p.appendChild(document.createTextNode(item.dev_brief.what_changed));
+          body.appendChild(p);
+        }
+        if (item.dev_brief.how_to_use) {
+          const p = el("p");
+          p.appendChild(el("span", "font-semibold text-zinc-800 dark:text-zinc-200", "How to use: "));
+          p.appendChild(document.createTextNode(item.dev_brief.how_to_use));
+          body.appendChild(p);
+        }
+        if (item.dev_brief.install_cmd) {
+          const cmdWrap = el("div", "flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white px-2 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950");
+          cmdWrap.appendChild(el("code", "truncate text-zinc-800 dark:text-zinc-200", item.dev_brief.install_cmd));
+          const copyBtn = el("button", "copy-cmd-btn shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400", "Copy");
+          copyBtn.type = "button";
+          copyBtn.setAttribute("data-copy-cmd", item.dev_brief.install_cmd);
+          cmdWrap.appendChild(copyBtn);
+          body.appendChild(cmdWrap);
+        }
+        details.appendChild(body);
+        card.appendChild(details);
+      }
+
       card.appendChild(createSummaryBox(item, false));
 
       const bottom = el("div", "mt-auto flex items-center justify-end gap-2.5 pt-3");
@@ -1209,8 +1341,9 @@
         return;
       }
 
-      const itemType = activeTab === "videos" ? "video" : "blog";
-      const params = new URLSearchParams({ item_type: itemType, days: String(currentDays), limit: "100" });
+      const params = new URLSearchParams({ days: String(currentDays), limit: "100" });
+      if (activeTab === "videos") params.set("item_type", "video");
+      else if (activeTab === "blogs") params.set("item_type", "blog");
       if (currentQuery) params.set("q", currentQuery);
 
       try {
@@ -1300,6 +1433,57 @@
         renderFeed();
       });
     }
+
+    const sinceLastVisitBtn = document.getElementById("since-last-visit-btn");
+    if (sinceLastVisitBtn) {
+      sinceLastVisitBtn.addEventListener("click", () => {
+        if (!previousVisitMs) {
+          showToast("Welcome! Your visit timestamp is now saved—next time you return, this shows only new items.");
+          return;
+        }
+        sinceLastVisitOnly = !sinceLastVisitOnly;
+        renderFeed();
+      });
+    }
+
+    document.querySelectorAll(".stack-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const st = btn.getAttribute("data-stack-btn");
+        if (!st) return;
+        const current = readSelectedStacks();
+        const next = current.includes(st)
+          ? current.filter((x) => x !== st)
+          : [...current, st];
+        writeSelectedStacks(next);
+        renderFeed();
+      });
+    });
+
+    const clearStackBtn = document.getElementById("clear-stack-btn");
+    if (clearStackBtn) {
+      clearStackBtn.addEventListener("click", () => {
+        writeSelectedStacks([]);
+        renderFeed();
+      });
+    }
+
+    document.addEventListener("click", async (e) => {
+      const copyBtn = e.target.closest(".copy-cmd-btn");
+      if (!copyBtn) return;
+      const cmd = copyBtn.getAttribute("data-copy-cmd") || "";
+      if (!cmd) return;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        const prev = copyBtn.textContent;
+        copyBtn.textContent = "Copied!";
+        setTimeout(() => {
+          copyBtn.textContent = prev || "Copy";
+        }, 1200);
+        showToast("Copied command to clipboard.");
+      } catch {
+        showToast("Copy failed—select and copy manually.", true);
+      }
+    });
 
     if (resetNotInterestedBtn) {
       resetNotInterestedBtn.addEventListener("click", () => {
