@@ -1,10 +1,11 @@
+import json
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from app.config import get_settings
 from app.models import DailyBrief, FeedItem, RankedFeedCache, Source
-from app.seed import seed_default_sources
+from app.seed import HN_FEED_URL, LEGACY_HN_FEED_URLS, seed_default_sources
 from app.schemas import EmailSendResult, SyncResult
 from app.services.fetcher import (
     classify_impact_label,
@@ -76,6 +77,17 @@ def test_seeding_resumes_sources_that_become_defaults_but_keeps_user_pauses(seed
 
     seed_default_sources(db)
     assert (retired.is_active, paused.is_active) == (True, False)
+
+
+def test_seeding_moves_the_old_hacker_news_source_to_the_api_in_place(seeded_pg_session):
+    db = seeded_pg_session
+    hn = db.query(Source).filter(Source.source_kind == "hacker_news").one()
+    hn_id, hn.feed_url = hn.id, LEGACY_HN_FEED_URLS[0]
+    db.commit()
+
+    seed_default_sources(db)
+    hn = db.query(Source).filter(Source.source_kind == "hacker_news").one()
+    assert (hn.id, hn.feed_url, hn.is_active) == (hn_id, HN_FEED_URL, True)
 
 
 def test_parse_youtube_atom_feed():
@@ -369,13 +381,16 @@ def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
         <content type="html">Adds FP8 quantization kernels and faster speculative decoding.</content>
       </entry>
     </feed>"""
-    # Below 100 points is dropped; exactly 100 and unknown points are kept
-    hn_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
-    <rss version="2.0"><channel><title>{hn_src.name}</title>
-      <item><title>AI Model 99</title><link>https://news.ycombinator.com/item?id=99</link><pubDate>{pub_str}</pubDate><description>Points: 99</description></item>
-      <item><title>AI Model 100</title><link>https://news.ycombinator.com/item?id=100</link><pubDate>{pub_str}</pubDate><description>Points: 100</description></item>
-      <item><title>AI Model NoPts</title><link>https://news.ycombinator.com/item?id=101</link><pubDate>{pub_str}</pubDate><description>AI architecture notes</description></item>
-    </channel></rss>"""
+    # Below 100 points is dropped; Ask HN posts link to the discussion
+    def hit(story_id, points, **extra):
+        return {"objectID": str(story_id), "title": f"AI Model {story_id}", "points": points, "num_comments": 7,
+                "created_at_i": int(datetime.now(timezone.utc).timestamp()) - 3600, "author": "pg", **extra}
+
+    hn_json = json.dumps({"hits": [
+        hit(99, 99, url="https://e.com/99"),
+        hit(100, 100, url="https://e.com/100"),
+        hit(101, 250, url=None, story_text="<p>How do you test agents?</p>"),
+    ]})
 
     class _FakeResponse:
         def __init__(self, text: str):
@@ -395,7 +410,7 @@ def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
             return False
 
         async def get(self, url, follow_redirects=True):
-            return _FakeResponse({gh_src.feed_url: gh_atom, hn_src.feed_url: hn_rss}.get(url, blog_rss))
+            return _FakeResponse({gh_src.feed_url: gh_atom, hn_src.feed_url: hn_json}.get(url, blog_rss))
 
     monkeypatch.setattr("app.services.fetcher.httpx.AsyncClient", _FakeAsyncClient)
 
@@ -410,7 +425,14 @@ def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
     assert payload["brief_generated"] is True
 
     hn_rows = seeded_pg_session.query(FeedItem).filter(FeedItem.source_id == hn_src.id).all()
-    assert {(it.title, it.hn_points) for it in hn_rows} == {("AI Model 100", 100), ("AI Model NoPts", None)}
+    ask_url = "https://news.ycombinator.com/item?id=101"
+    assert {(it.external_id, it.url, it.hn_points) for it in hn_rows} == {
+        ("blog:https://news.ycombinator.com/item?id=100", "https://e.com/100", 100),
+        (f"blog:{ask_url}", ask_url, 250),
+    }
+    ask = next(it for it in hn_rows if it.url == ask_url)
+    assert strip_hn_boilerplate(ask.description) == "How do you test agents?"
+    assert extract_hn_comments(ask.description) == 7
     assert seeded_pg_session.query(RankedFeedCache).count() >= 2
     assert seeded_pg_session.query(DailyBrief).count() == 1
 
