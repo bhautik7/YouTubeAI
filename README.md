@@ -6,7 +6,7 @@ YouTubeAI collects AI news for developers in one ranked feed. It removes duplica
 
 ## Features
 
-- **One feed, many sources:** 14 hand-picked sources: lab news, Simon Willison, Copilot and Claude Code updates, OpenAI and Anthropic SDK releases, Hacker News, GitHub Trending and two YouTube channels. Add more on the Sources page.
+- **One feed, many sources:** 10 YouTube channels and 10 article sources, plus Claude Code and OpenAI/Anthropic SDK releases, Hacker News and GitHub Trending. Add more on the Sources page.
 - **Ranking:** scores each item by age, source, engagement and how many sources cover the story.
 - **Duplicate removal:** groups similar stories with embeddings.
 - **Daily brief:** a balanced summary by topic, on the web or by email.
@@ -108,5 +108,7 @@ Tests use a separate `youtubeai_test` database and make no network calls. CI run
 ## Deployment
 
 1. Import the repository into Vercel and connect a Neon PostgreSQL database.
-2. Set the variables from the configuration table in Vercel.
+2. Set the variables from the configuration table in Vercel. The database URL must be available to production builds.
 3. Add the same variables as GitHub Actions secrets for the [daily sync](.github/workflows/sync.yml).
+
+Each production build updates the database first (`python -m app.jobs.migrate`). If that fails, the build fails and the previous version stays live. Preview builds skip it. Only add columns this way: the old version keeps running during the build, so remove or rename a column in a later release.

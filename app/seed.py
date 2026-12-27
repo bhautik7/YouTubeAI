@@ -33,6 +33,14 @@ def infer_source_kind(feed_url: str, source_type: str = "blog") -> str:
 AI_YOUTUBE_CHANNELS: list[dict] = [
     {"rank": 7, "name": "Fireship", "channel_id": "UCsBjURrPoezykLs9EqgamOA", "category": "AI Engineering"},
     {"rank": 8, "name": "Sam Witteveen", "channel_id": "UC55ODQSvARtgSyc8ThfiepQ", "category": "LLM Agents"},
+    {"rank": 20, "name": "OpenAI", "channel_id": "UCXZCJLdBC09xxGZ6gcdrc6A", "category": "Model Releases"},
+    {"rank": 21, "name": "Anthropic", "channel_id": "UCrDwWp7EBBv4NwvScIpBDOA", "category": "Model Releases"},
+    {"rank": 22, "name": "Google DeepMind", "channel_id": "UCP7jMXSY2xbc3KCAE0MHQ-A", "category": "Model Releases"},
+    {"rank": 23, "name": "DeepLearningAI", "channel_id": "UCcIXc5mJsHVYTZR1maL5l9w", "category": "AI Engineering"},
+    {"rank": 24, "name": "Hugging Face", "channel_id": "UCHlNU7kIZhRgSbhHvFoy72w", "category": "Open Source AI"},
+    {"rank": 25, "name": "AI Explained", "channel_id": "UCNJ1Ymd5yFuUPtn21xtRbbw", "category": "Model Analysis"},
+    {"rank": 26, "name": "Matt Wolfe", "channel_id": "UChpleBmo18P08aKCIgti38g", "category": "AI News & Tools"},
+    {"rank": 27, "name": "Sentdex", "channel_id": "UCfzlCWGWYyIQ0aLC5w48gBQ", "category": "AI Engineering"},
 ]
 
 AI_BLOG_FEEDS: list[dict] = [
@@ -132,6 +140,46 @@ AI_BLOG_FEEDS: list[dict] = [
         "site_url": "https://github.com/anthropics/anthropic-sdk-typescript/releases",
         "category": "AI Engineering",
     },
+    {
+        "rank": 15,
+        "name": "Latent Space",
+        "source_kind": "blog",
+        "feed_url": "https://www.latent.space/feed",
+        "site_url": "https://www.latent.space",
+        "category": "AI Engineering",
+    },
+    {
+        "rank": 16,
+        "name": "Cursor Changelog",
+        "source_kind": "blog",
+        "feed_url": "https://cursor.com/changelog/rss.xml",
+        "site_url": "https://cursor.com/changelog",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 17,
+        "name": "Hugging Face Blog",
+        "source_kind": "blog",
+        "feed_url": "https://huggingface.co/blog/feed.xml",
+        "site_url": "https://huggingface.co/blog",
+        "category": "Open Source AI",
+    },
+    {
+        "rank": 18,
+        "name": "AWS Machine Learning Blog",
+        "source_kind": "blog",
+        "feed_url": "https://aws.amazon.com/blogs/machine-learning/feed/",
+        "site_url": "https://aws.amazon.com/blogs/machine-learning/",
+        "category": "Systems & Infra",
+    },
+    {
+        "rank": 19,
+        "name": "Ahead of AI (Sebastian Raschka)",
+        "source_kind": "blog",
+        "feed_url": "https://magazine.sebastianraschka.com/feed",
+        "site_url": "https://magazine.sebastianraschka.com/",
+        "category": "AI Research",
+    },
 ]
 
 # Sources created before this date were the old 50+ defaults. They are paused once (not deleted, which
@@ -162,6 +210,8 @@ def seed_default_sources(db: Session) -> int:
     for url, src in existing_by_url.items():
         if url in curated_rank:
             if src.rank != curated_rank[url]:
+                if src.rank == _RETIRED_RANK:  # paused by us earlier, now a default again
+                    src.is_active = True
                 src.rank = curated_rank[url]
                 updated += 1
         elif src.created_at < _CURATED_ON and src.rank < _RETIRED_RANK:

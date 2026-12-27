@@ -29,6 +29,8 @@ def init_db() -> None:
     from app import models  # noqa: F401
 
     with engine.begin() as conn:
+        # Give up instead of queueing behind a long transaction, which would block every reader too.
+        conn.execute(text("SET LOCAL lock_timeout = '30s'"))
         conn.execute(text("SELECT pg_advisory_xact_lock(78421001)"))
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         Base.metadata.create_all(bind=conn)
