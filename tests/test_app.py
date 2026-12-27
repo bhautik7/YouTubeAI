@@ -737,3 +737,36 @@ def test_phase1_dev_hub_today_why_care_and_try_today(client, seeded_pg_session):
     brief_resp = client.get("/api/brief")
     assert brief_resp.status_code == 200
     assert brief_resp.json()["try_today"] is not None
+
+
+def test_phase2_coding_tools_repos_and_breaking_changes(client, seeded_pg_session):
+    sdk_src = (
+        seeded_pg_session.query(Source)
+        .filter(Source.name == "openai/openai-python")
+        .first()
+    )
+    assert sdk_src is not None
+    now = datetime.now(timezone.utc)
+    breaking_item = FeedItem(
+        source_id=sdk_src.id,
+        external_id="phase2-breaking-1",
+        item_type="blog",
+        title="openai-python v2.0.0: BREAKING CHANGE deprecates legacy completions",
+        url="https://github.com/openai/openai-python/releases/tag/v2.0.0",
+        description="Migration guide for deprecated completions API; breaking change in client init.",
+        tags="Engineering",
+        published_at=now - timedelta(hours=1),
+    )
+    seeded_pg_session.add(breaking_item)
+    seeded_pg_session.commit()
+
+    # Dedicated Phase 2 tabs all render 200
+    for tab_name in ("coding", "repos", "breaking"):
+        resp = client.get(f"/?tab={tab_name}")
+        assert resp.status_code == 200
+
+    # breaking_only filter returns the breaking release
+    api_breaking = client.get("/api/items?breaking_only=true&days=7")
+    assert api_breaking.status_code == 200
+    ids = [it["external_id"] for it in api_breaking.json()]
+    assert "phase2-breaking-1" in ids

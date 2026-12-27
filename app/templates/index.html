@@ -171,6 +171,9 @@
   <div class="mb-1.5 flex items-center justify-between gap-2">
     <div class="flex min-w-0 items-center gap-2">
       <span class="truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{{ post.source_name }}</span>
+      {% if post.dev_brief and post.dev_brief.is_breaking %}
+        <span class="shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300">⚠️ Breaking</span>
+      {% endif %}
       {% if cluster_cnt >= 2 %}
         <span class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium {% if cluster_cnt >= 3 %}bg-amber-500/15 text-amber-700 dark:text-amber-300{% else %}bg-zinc-500/10 text-zinc-600 dark:text-zinc-300{% endif %}">
           {% if cluster_cnt >= 3 %}Trending &middot; {% endif %}{{ cluster_cnt }} sources
@@ -199,6 +202,13 @@
     <div class="mt-2.5 rounded-lg border border-blue-500/20 bg-blue-500/[0.04] px-2.5 py-2 text-[11px] leading-snug text-zinc-700 dark:border-blue-400/20 dark:bg-blue-500/[0.07] dark:text-zinc-300">
       <span class="font-semibold text-blue-700 dark:text-blue-300">Why you should care:</span>
       {{ post.dev_brief.why_care }}
+    </div>
+  {% endif %}
+
+  {% if post.source_kind in ['github_trending', 'github_release'] and post.dev_brief and post.dev_brief.install_cmd %}
+    <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950">
+      <code class="truncate text-zinc-800 dark:text-zinc-200">{{ post.dev_brief.install_cmd }}</code>
+      <button type="button" data-copy-cmd="{{ post.dev_brief.install_cmd|e }}" class="copy-cmd-btn shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-300">Copy</button>
     </div>
   {% endif %}
 
@@ -535,7 +545,7 @@
     id="feed-list"
     class="{% if tab == 'videos' %}grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3{% else %}grid grid-cols-1 items-start gap-4 md:grid-cols-2{% endif %}"
   >
-    {% if tab == 'today' %}
+    {% if tab in ['today', 'coding', 'repos', 'breaking'] %}
       {% for item in today_items %}
         {% if item.item_type == 'video' %}
           {{ video_card(item) }}
@@ -563,10 +573,16 @@
 
   <div
     id="feed-empty-state"
-    class="{% if (tab == 'today' and today_items) or (tab == 'videos' and videos) or (tab == 'blogs' and blogs) or (tab == 'saved' and (videos or blogs)) %}hidden {% endif %}rounded-xl border border-dashed border-zinc-300 bg-white p-10 text-center dark:border-zinc-800 dark:bg-[#111113]"
+    class="{% if (tab in ['today', 'coding', 'repos', 'breaking'] and today_items) or (tab == 'videos' and videos) or (tab == 'blogs' and blogs) or (tab == 'saved' and (videos or blogs)) %}hidden {% endif %}rounded-xl border border-dashed border-zinc-300 bg-white p-10 text-center dark:border-zinc-800 dark:bg-[#111113]"
   >
     <p id="feed-empty-text" class="text-sm text-zinc-600 dark:text-zinc-400">
-      {% if tab == 'today' %}
+      {% if tab == 'breaking' %}
+        No breaking changes or SDK deprecations detected in this window—your dependencies look calm!
+      {% elif tab == 'coding' %}
+        No AI coding tool updates in this window yet. Try switching to 7d.
+      {% elif tab == 'repos' %}
+        No trending repos or GitHub releases match this filter yet.
+      {% elif tab == 'today' %}
         No updates match this filter. Try clearing your stack filter or switching to 7d.
       {% elif tab == 'videos' %}
         No videos match this filter. Try switching to 7d.

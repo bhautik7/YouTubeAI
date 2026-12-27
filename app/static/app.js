@@ -843,6 +843,20 @@
           ? item.dev_brief.stack_tags.map((s) => String(s).toLowerCase())
           : [];
 
+        if (activeTab === "breaking" && !(item.dev_brief && item.dev_brief.is_breaking)) {
+          continue;
+        }
+        if (activeTab === "repos" && !["github_trending", "github_release"].includes(item.source_kind || "")) {
+          continue;
+        }
+        if (activeTab === "coding") {
+          const hayCoding = `${item.title || ""} ${item.source_name || ""} ${item.source_category || ""} ${item.short_summary || ""}`.toLowerCase();
+          const isCodingTool =
+            (item.source_category || "").toLowerCase() === "ai coding tools" ||
+            ["cursor", "claude code", "codex", "copilot", "aider", "cline", "windsurf", "gemini cli"].some((kw) => hayCoding.includes(kw));
+          if (!isCodingTool) continue;
+        }
+
         if (selectedStacks.length > 0 && activeTab !== "saved") {
           const hay = `${item.title || ""} ${item.short_summary || ""} ${item.source_name || ""} ${tags.join(" ")}`.toLowerCase();
           const stackHit = selectedStacks.some(
@@ -1179,6 +1193,11 @@
       const top = el("div", "mb-1.5 flex items-center justify-between gap-2");
       const topLeft = el("div", "flex min-w-0 items-center gap-2");
       topLeft.appendChild(el("span", "truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400", item.source_name || "Source"));
+      if (item.dev_brief && item.dev_brief.is_breaking) {
+        topLeft.appendChild(
+          el("span", "shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300", "⚠️ Breaking")
+        );
+      }
       if (clusterCount >= 2) {
         topLeft.appendChild(
           el(

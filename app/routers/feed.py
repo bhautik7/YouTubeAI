@@ -73,6 +73,8 @@ def check_new_updates(
 def list_items(
     ids: str | None = Query(default=None),
     item_type: str | None = Query(default=None, pattern="^(video|blog)$"),
+    source_kind: str | None = Query(default=None),
+    breaking_only: bool = Query(default=False),
     days: int = Query(default=7, ge=1, le=90),
     source_id: int | None = Query(default=None),
     tag: str | None = Query(default=None),
@@ -91,6 +93,8 @@ def list_items(
 
     if item_type:
         query = query.filter(FeedItem.item_type == item_type)
+    if source_kind:
+        query = query.filter(Source.source_kind == source_kind)
     if source_id:
         query = query.filter(FeedItem.source_id == source_id)
     if tag:
@@ -107,12 +111,15 @@ def list_items(
         )
 
     rows = query.order_by(FeedItem.published_at.desc()).limit(min(limit * 2, 400)).all()
-    rows = deduplicate_feed_items(rows)[:limit]
+    rows = deduplicate_feed_items(rows)
     cluster_sizes = cluster_size_map(db, [r.id for r in rows])
-    return [
+    serialized = [
         serialize_item(r, cluster_size=cluster_sizes.get(r.id, 1))
         for r in rows
     ]
+    if breaking_only:
+        serialized = [it for it in serialized if it.dev_brief and it.dev_brief.is_breaking]
+    return serialized[:limit]
 
 
 @router.get("/api/feed/ranked", response_model=list[RankedFeedItemOut])
