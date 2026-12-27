@@ -699,3 +699,41 @@ def test_window_deduplication_removes_duplicate_urls_and_titles(client, seeded_p
             it for it in ranked_resp.json() if "quantum llm inference engine" in it["title"].lower()
         ]
         assert len(ranked_matching) == 1
+
+
+def test_phase1_dev_hub_today_why_care_and_try_today(client, seeded_pg_session):
+    blog_src = seeded_pg_session.query(Source).filter(Source.source_type == "blog").first()
+    now = datetime.now(timezone.utc)
+    item = FeedItem(
+        source_id=blog_src.id,
+        external_id="phase1-dev-hub-1",
+        item_type="blog",
+        title="Claude Code v2.1 ships MCP tool hooks",
+        url="https://github.com/anthropics/claude-code/releases/tag/v2.1.0",
+        description="Adds pre/post tool hooks and improved TypeScript refactoring.",
+        tags="Agents,Engineering",
+        published_at=now - timedelta(hours=1),
+    )
+    seeded_pg_session.add(item)
+    seeded_pg_session.commit()
+
+    # Default homepage renders Today hub with Must Know Today + Why you should care + My Stack
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "Must Know Today" in home.text
+    assert "Why you should care:" in home.text
+    assert "My Stack:" in home.text
+    assert "Since last visit" in home.text
+
+    # API items include structured dev_brief with why_care & install_cmd
+    items_resp = client.get("/api/items?item_type=blog&days=7")
+    assert items_resp.status_code == 200
+    matched = [it for it in items_resp.json() if it["external_id"] == "phase1-dev-hub-1"]
+    assert len(matched) == 1
+    assert matched[0]["dev_brief"]["why_care"]
+    assert "claude-code" in matched[0]["dev_brief"]["install_cmd"]
+
+    # Daily Brief includes try_today
+    brief_resp = client.get("/api/brief")
+    assert brief_resp.status_code == 200
+    assert brief_resp.json()["try_today"] is not None

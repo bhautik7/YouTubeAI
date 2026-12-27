@@ -11,13 +11,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.models import FeedItem, RankedFeedCache, Source
-from app.schemas import DashboardStats, FeedItemOut, RankedFeedItemOut, ScoreBreakdown
+from app.schemas import DashboardStats, DevBriefOut, FeedItemOut, RankedFeedItemOut, ScoreBreakdown
 from app.services.fetcher import is_ai_relevant, is_youtube_short
 from app.services.ranking import (
     cluster_items_by_similarity,
     compute_item_score,
     deduplicate_feed_items,
 )
+from app.services.summarizer import derive_dev_brief
 
 _BLOCKED_HOSTNAMES: set[str] = {
     "localhost",
@@ -142,11 +143,21 @@ def serialize_item(
     )
     effective_cluster = max(1, int(cluster_size or 1))
     effective_trending = trending_sources or (effective_cluster if effective_cluster >= 3 else 0)
+    source_name = item.source.name if item.source else (item.author or "Unknown")
+    dev_brief_dict = derive_dev_brief(
+        title=item.title,
+        description=item.description or "",
+        short_summary=item.short_summary,
+        source_name=source_name,
+        source_kind=source_kind,
+        url=item.url,
+        stored=getattr(item, "dev_brief", None),
+    )
 
     return FeedItemOut(
         id=item.id,
         source_id=item.source_id,
-        source_name=item.source.name if item.source else (item.author or "Unknown"),
+        source_name=source_name,
         source_category=item.source.category if item.source else "AI & ML",
         source_kind=source_kind,
         external_id=item.external_id,
@@ -158,6 +169,7 @@ def serialize_item(
         description=item.description,
         ai_summary=item.ai_summary,
         short_summary=item.short_summary,
+        dev_brief=DevBriefOut.model_validate(dev_brief_dict),
         tags=tags,
         is_bookmarked=bool(item.is_bookmarked),
         is_seen=bool(item.is_seen),

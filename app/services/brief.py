@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import Settings, get_settings
 from app.models import DailyBrief, FeedItem, Source
-from app.schemas import BriefItemOut, DailyBriefResponse
+from app.schemas import BriefItemOut, DailyBriefResponse, TryTodayOut
 from app.services.fetcher import TOPIC_KEYWORDS, is_ai_relevant, is_youtube_short
 from app.services.ranking import ItemCluster, cluster_items_by_similarity
+from app.services.summarizer import derive_dev_brief
 from app.services.llm import (
     run_llm_prompt as _run_llm_prompt,
     strip_markdown_fences as _strip_markdown_fences,
@@ -426,6 +427,43 @@ def _enforce_max_kind_share(
     return result
 
 
+def _build_try_today(
+    trending: list[BriefItemOut],
+    sections: dict[str, list[BriefItemOut]],
+) -> TryTodayOut | None:
+    """Pick one practical AI tool, SDK release, or coding technique for developers to try today."""
+    pool: list[BriefItemOut] = []
+    for sec in ("Agents", "Engineering", "Systems", "Models", "Research"):
+        pool.extend(sections.get(sec) or [])
+    pool.extend(trending or [])
+    if not pool:
+        return None
+
+    # Prefer github_release, github_trending, or coding-tool items
+    preferred = [
+        it
+        for it in pool
+        if it.source_kind in ("github_release", "github_trending")
+        or any(k in it.title.lower() for k in ("cursor", "claude code", "codex", "copilot", "ollama", "vllm", "mcp", "sdk", "cli"))
+    ]
+    chosen = preferred[0] if preferred else pool[0]
+    dev = derive_dev_brief(
+        title=chosen.title,
+        description=chosen.what_changed,
+        short_summary=chosen.why_it_matters,
+        source_name=chosen.source_name,
+        source_kind=chosen.source_kind,
+        url=chosen.url,
+    )
+    return TryTodayOut(
+        title=chosen.title,
+        why=chosen.why_it_matters or dev["why_care"],
+        command=dev.get("install_cmd") or "",
+        url=chosen.url,
+        source_name=chosen.source_name,
+    )
+
+
 def _assemble_brief_structures(
     prepared: list[tuple[ItemCluster, str, str, str, str]],
     llm_overrides: dict[int, tuple[str, str]] | None = None,
@@ -515,6 +553,7 @@ async def generate_and_store_daily_brief(
                 provider = used_provider
 
     trending, sections = _assemble_brief_structures(prepared, llm_overrides)
+    try_today = _build_try_today(trending, sections)
     item_count = len(trending) + sum(len(entries) for entries in sections.values())
     brief_markdown = _format_brief_markdown(window_label, trending, sections)
     sections_json = {
@@ -523,6 +562,7 @@ async def generate_and_store_daily_brief(
             sec: [item.model_dump() for item in sections[sec]]
             for sec in BRIEF_SECTIONS_ORDER
         },
+        "try_today": try_today.model_dump() if try_today else None,
     }
 
     existing = db.query(DailyBrief).filter(DailyBrief.brief_date == brief_date).first()
@@ -579,6 +619,12 @@ def get_stored_daily_brief(
             ]
             for sec in BRIEF_SECTIONS_ORDER
         }
+        raw_try = raw_json.get("try_today")
+        try_today = (
+            TryTodayOut.model_validate(raw_try)
+            if isinstance(raw_try, dict)
+            else _build_try_today(trending, sections)
+        )
         return DailyBriefResponse(
             brief=latest.brief_markdown,
             provider=latest.provider,
@@ -588,6 +634,7 @@ def get_stored_daily_brief(
             trending=trending,
             sections=sections,
             source_distribution=latest.source_distribution or {},
+            try_today=try_today,
             cached=True,
         )
 
@@ -605,6 +652,7 @@ def get_stored_daily_brief(
             rebalanced_dist[src_kind] = rebalanced_dist.get(src_kind, 0) + 1
         source_distribution = rebalanced_dist
     trending, sections = _assemble_brief_structures(prepared)
+    try_today = _build_try_today(trending, sections)
     item_count = len(trending) + sum(len(entries) for entries in sections.values())
     brief_markdown = _format_brief_markdown(window_label, trending, sections)
 
@@ -617,5 +665,6 @@ def get_stored_daily_brief(
         trending=trending,
         sections=sections,
         source_distribution=source_distribution,
+        try_today=try_today,
         cached=False,
     )

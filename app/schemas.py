@@ -42,6 +42,15 @@ class SourceOut(BaseModel):
     created_at: datetime
 
 
+class DevBriefOut(BaseModel):
+    why_care: str = ""
+    what_changed: str = ""
+    how_to_use: str = ""
+    is_breaking: bool = False
+    install_cmd: str = ""
+    stack_tags: list[str] = Field(default_factory=list)
+
+
 class FeedItemOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -59,6 +68,7 @@ class FeedItemOut(BaseModel):
     description: str | None
     ai_summary: str | None
     short_summary: str | None = None
+    dev_brief: DevBriefOut | None = None
     tags: list[str]
     is_bookmarked: bool = False
     is_seen: bool = False
@@ -100,6 +110,14 @@ class BriefItemOut(BaseModel):
     tag: str
 
 
+class TryTodayOut(BaseModel):
+    title: str
+    why: str
+    command: str = ""
+    url: str = ""
+    source_name: str = ""
+
+
 class DailyBriefResponse(BaseModel):
     brief: str
     provider: str
@@ -109,12 +127,17 @@ class DailyBriefResponse(BaseModel):
     trending: list[BriefItemOut] = Field(default_factory=list)
     sections: dict[str, list[BriefItemOut]] = Field(default_factory=dict)
     source_distribution: dict[str, int] = Field(default_factory=dict)
+    try_today: TryTodayOut | None = None
     cached: bool = True
 
 
 class BatchSummaryItem(BaseModel):
     id: int
     short_summary: str = Field(..., min_length=10, max_length=240)
+    why_care: str | None = Field(default=None, max_length=240)
+    what_changed: str | None = Field(default=None, max_length=240)
+    how_to_use: str | None = Field(default=None, max_length=240)
+    is_breaking: bool = False
 
 
 class AskRequest(BaseModel):

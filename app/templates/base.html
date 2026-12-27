@@ -73,18 +73,22 @@
   <header class="sticky top-0 z-30 border-b border-zinc-200/90 bg-[#FAFAFA]/90 backdrop-blur-md dark:border-zinc-800/80 dark:bg-[#0A0A0B]/90">
     <div class="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-3 px-4 sm:px-6">
       <!-- Wordmark -->
-      <a href="/" class="shrink-0 px-1 py-0.5 text-[17px] font-bold tracking-tight text-zinc-950 dark:text-white">
-        YouTubeAI
+      <a href="/" class="inline-flex shrink-0 items-center gap-1.5 px-1 py-0.5 text-[17px] font-bold tracking-tight text-zinc-950 dark:text-white">
+        <span>DevAI Hub</span>
+        <span class="hidden rounded-md bg-blue-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400 lg:inline-block">daily</span>
       </a>
 
       <!-- Segmented Tabs (Center) -->
-      {% set tab = active_tab|default('videos') %}
+      {% set tab = active_tab|default('today') %}
       <nav aria-label="Feed view" class="hidden items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900 sm:inline-flex">
-        <a href="/?tab=videos" data-tab-link="videos" class="rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
-          Videos
+        <a href="/?tab=today" data-tab-link="today" class="rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'today' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
+          Today
         </a>
         <a href="/?tab=blogs" data-tab-link="blogs" class="rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'blogs' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
-          Blogs
+          AI Wire
+        </a>
+        <a href="/?tab=videos" data-tab-link="videos" class="rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
+          Videos
         </a>
         <a href="/?tab=saved" data-tab-link="saved" class="inline-flex items-center gap-1.5 rounded-md px-3 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 shadow-sm dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white{% endif %}">
           <span>Saved</span>
@@ -137,21 +141,37 @@
           </svg>
         </a>
 
-        <!-- Sync Button -->
-        <button
-          id="sync-now-btn"
-          type="button"
-          title="Sync latest YouTube & AI blog feeds"
-          aria-label="Sync feeds"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 disabled:opacity-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-white"
-        >
-          <svg id="sync-icon" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-            <path d="M16 16h5v5" />
-          </svg>
-        </button>
+        <!-- Overflow Admin & Feeds Menu (keeps Sync out of public visitors' way) -->
+        <details class="relative">
+          <summary
+            title="More options & Admin Sync"
+            aria-label="More options"
+            class="inline-flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-white"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
+            </svg>
+          </summary>
+          <div class="absolute right-0 mt-2 w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+            <a href="/sources" class="block rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800">Manage Sources</a>
+            <a href="/feed.xml" class="block rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800">RSS Feed (/feed.xml)</a>
+            <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
+            <button
+              id="sync-now-btn"
+              type="button"
+              title="Admin: sync latest feeds now"
+              class="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <svg id="sync-icon" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              <span>Admin Sync Now</span>
+            </button>
+          </div>
+        </details>
 
         <!-- Light / Dark Theme Toggle -->
         <button
@@ -178,9 +198,10 @@
     <!-- Mobile Tabs & Brief Trigger -->
     <div class="flex items-center justify-between gap-2 border-t border-zinc-200/80 px-4 py-2 dark:border-zinc-800/80 sm:hidden">
       <div class="inline-flex rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
-        <a href="/?tab=videos" data-tab-link="videos" class="rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Videos</a>
-        <a href="/?tab=blogs" data-tab-link="blogs" class="rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'blogs' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Blogs</a>
-        <a href="/?tab=saved" data-tab-link="saved" class="rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Saved</a>
+        <a href="/?tab=today" data-tab-link="today" class="rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'today' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Today</a>
+        <a href="/?tab=blogs" data-tab-link="blogs" class="rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'blogs' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Wire</a>
+        <a href="/?tab=videos" data-tab-link="videos" class="rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Videos</a>
+        <a href="/?tab=saved" data-tab-link="saved" class="rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Saved</a>
       </div>
       <button
         id="mobile-daily-brief-btn"

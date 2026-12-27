@@ -44,6 +44,36 @@ TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 INTEREST_TOPICS: tuple[str, ...] = ("Models", "Agents", "Engineering", "Research", "Systems")
 
+TECH_STACK_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "Python": ("python", "pip ", "uv ", "pydantic", "pytorch", "fastapi", "langchain", "litellm", "openai-python", "anthropic-sdk"),
+    "TypeScript": ("typescript", "javascript", "node", "npm ", "pnpm", "vercel ai", "ai sdk", "next.js", "nextjs", "react"),
+    "Coding Tools": ("cursor", "claude code", "codex", "copilot", "windsurf", "aider", "cline", "roo code", "continue.dev", "ide"),
+    "Agents & MCP": ("agent", "agentic", "mcp", "model context protocol", "tool use", "langgraph", "crewai", "workflow", "computer use"),
+    "Local LLMs": ("ollama", "llama.cpp", "vllm", "gguf", "mlx", "quantiz", "local llm", "open weights", "deepseek", "qwen", "llama"),
+    "RAG & Data": ("rag", "vector", "pgvector", "embedding", "retrieval", "qdrant", "pinecone", "rerank", "chunking"),
+    "Infra & GPU": ("cuda", "gpu", "triton", "tensorrt", "kubernetes", "docker", "serving", "latency", "throughput", "nvidia"),
+}
+
+TECH_STACK_OPTIONS: tuple[str, ...] = tuple(TECH_STACK_KEYWORDS.keys())
+
+_BREAKING_RE = re.compile(
+    r"\b(breaking\s+change|breaking:|deprecated|deprecation|removed\s+support|migration\s+guide|end[\s-]of[\s-]life|sunset|incompatible)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_stack_tags(title: str, description: str = "", source_name: str = "") -> list[str]:
+    haystack = f"{title} {description} {source_name}".lower()
+    matched: list[str] = []
+    for stack, keywords in TECH_STACK_KEYWORDS.items():
+        if any(kw in haystack for kw in keywords):
+            matched.append(stack)
+    return matched[:4]
+
+
+def detect_breaking_change(title: str, description: str = "") -> bool:
+    return bool(_BREAKING_RE.search(f"{title} {description}"))
+
 # Channels that cover broader tech/gaming/interviews and require an AI keyword match
 MIXED_TOPIC_SOURCES: set[str] = {
     "fireship",

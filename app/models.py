@@ -75,6 +75,7 @@ class FeedItem(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     short_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dev_brief: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     tags: Mapped[str | None] = mapped_column(String(300), nullable=True)
     is_bookmarked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     is_seen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)

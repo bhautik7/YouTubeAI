@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import Settings, get_settings
 from app.models import FeedItem
 from app.schemas import BatchSummaryItem
+from app.services.fetcher import detect_breaking_change, extract_stack_tags
 from app.services.llm import (
     call_gemini as _call_gemini,
     call_openai_compatible as _call_openai_compatible,
@@ -153,18 +154,115 @@ async def summarize_daily_brief(
     return "\n".join(fallback_lines), "fallback"
 
 
-SHORT_SUMMARY_BATCH_PROMPT = """Summarize each AI item below into ONE concise, factual technical line (10 to 180 characters).
+SHORT_SUMMARY_BATCH_PROMPT = """Summarize each AI item below for software developers.
 
 Strict rules:
 - Summarize ONLY from the provided "content" (transcript or description). NEVER summarize from title alone.
-- Return ONLY a valid JSON array matching: [{{"id": <int>, "short_summary": "<1-line summary>"}}]
+- Return ONLY a valid JSON array matching:
+  [{{"id": <int>, "short_summary": "<1-line factual summary, 10-180 chars>", "why_care": "<1 line: why a software developer should care, <=180 chars>", "what_changed": "<1 line: concrete change or release, <=160 chars>", "how_to_use": "<optional short practical tip or command, <=140 chars>", "is_breaking": <true|false>}}]
 - Include every requested "id" as an integer.
-- Plain technical English, active voice, no hype, no markdown, no newlines inside short_summary.
-- Keep each short_summary between 10 and 180 characters.
+- Plain technical English, active voice, no hype, no markdown, no newlines inside values.
 
 Items:
 {items_json}
 """
+
+_INSTALL_CMD_RE = re.compile(
+    r"((?:pip|pip3|uv\s+add|uv\s+tool\s+install|npm\s+i(?:nstall)?|npx|pnpm\s+add|brew\s+install|cargo\s+install|ollama\s+(?:run|pull)|docker\s+(?:run|pull))\s+[A-Za-z0-9@._/:=-]+(?:\s+[A-Za-z0-9@._/:=-]+)?)",
+    re.IGNORECASE,
+)
+
+
+def derive_dev_brief(
+    title: str,
+    description: str = "",
+    short_summary: str | None = None,
+    source_name: str = "",
+    source_kind: str = "blog",
+    url: str = "",
+    stored: dict | None = None,
+) -> dict:
+    """Return a structured developer brief dict with why_care, what_changed, how_to_use, is_breaking, install_cmd, stack_tags."""
+    base = dict(stored) if isinstance(stored, dict) else {}
+    combined = f"{title} {short_summary or ''} {description or ''}"
+    stack_tags = list(base.get("stack_tags") or extract_stack_tags(title, description, source_name))
+    is_breaking = bool(base.get("is_breaking")) or detect_breaking_change(title, description)
+
+    install_cmd = str(base.get("install_cmd") or "").strip()
+    if not install_cmd:
+        cmd_match = _INSTALL_CMD_RE.search(combined)
+        if cmd_match:
+            install_cmd = _WS_RE.sub(" ", cmd_match.group(1)).strip()[:120]
+        elif "github.com/" in (url or "").lower():
+            parsed = urlparse(url)
+            parts = [p for p in parsed.path.strip("/").split("/") if p]
+            if len(parts) >= 2:
+                repo = f"{parts[0]}/{parts[1]}"
+                if "ollama" in repo.lower():
+                    install_cmd = "brew install ollama"
+                elif "claude-code" in repo.lower():
+                    install_cmd = "npm install -g @anthropic-ai/claude-code"
+                elif "openai/codex" in repo.lower():
+                    install_cmd = "npm install -g @openai/codex"
+                elif "vllm" in repo.lower():
+                    install_cmd = "pip install -U vllm"
+                elif "openai-python" in repo.lower():
+                    install_cmd = "pip install -U openai"
+                elif "anthropic-sdk-python" in repo.lower():
+                    install_cmd = "pip install -U anthropic"
+                elif "transformers" in repo.lower():
+                    install_cmd = "pip install -U transformers"
+                elif "langchain" in repo.lower():
+                    install_cmd = "pip install -U langchain"
+                elif "llama.cpp" in repo.lower():
+                    install_cmd = "brew install llama.cpp"
+                elif "aider" in repo.lower():
+                    install_cmd = "python -m pip install aider-install && aider-install"
+                elif "cline" in repo.lower():
+                    install_cmd = "code --install-extension saoudrizwan.claude-dev"
+                else:
+                    install_cmd = f"git clone https://github.com/{repo}.git"
+
+    what_changed = str(base.get("what_changed") or "").strip()
+    if not what_changed:
+        what_changed = _fallback_short_summary(short_summary or description or title)
+
+    why_care = str(base.get("why_care") or "").strip()
+    if not why_care:
+        if is_breaking:
+            why_care = f"Breaking or deprecation alert from {source_name or 'upstream'}—check your dependency pins and migration notes before upgrading."
+        elif source_kind == "github_release":
+            why_care = f"New release in {source_name or 'this SDK/runtime'}—review changelog for new APIs, fixes, or performance wins before upgrading."
+        elif source_kind == "github_trending":
+            why_care = "Fast-growing open-source AI repo you can clone and test locally to speed up your workflow."
+        elif source_kind == "arxiv":
+            why_care = "New research with architecture or benchmark ideas that often show up in production SDKs and open weights next."
+        elif source_kind == "hacker_news":
+            why_care = "High-signal developer discussion—worth scanning for real-world tradeoffs, gotchas, and production feedback."
+        elif source_kind == "youtube":
+            why_care = f"Practical walkthrough from {source_name or 'an AI creator'} covering how to apply this in code or architecture."
+        else:
+            why_care = f"Direct engineering update from {source_name or 'an AI lab'}—impacts model selection, tooling, or API design."
+
+    how_to_use = str(base.get("how_to_use") or "").strip()
+    if not how_to_use:
+        if install_cmd:
+            how_to_use = f"Try it locally: `{install_cmd}`"
+        elif source_kind == "github_release":
+            how_to_use = "Pin the new version in a feature branch and run your test suite."
+        elif source_kind == "arxiv":
+            how_to_use = "Check the abstract and linked GitHub implementation before adopting."
+        else:
+            how_to_use = "Open the source link or click Summarize for the 10-point technical breakdown."
+
+    return {
+        "why_care": why_care[:220],
+        "what_changed": what_changed[:220],
+        "how_to_use": how_to_use[:200],
+        "is_breaking": is_breaking,
+        "install_cmd": install_cmd,
+        "stack_tags": stack_tags,
+    }
 
 def _extract_video_id(item: dict) -> str | None:
     vid = item.get("video_id")
@@ -427,6 +525,15 @@ async def backfill_missing_short_summaries(
         row = row_by_id.get(item_id)
         if row is not None and short_summary:
             row.short_summary = short_summary
+            if row.dev_brief is None:
+                row.dev_brief = derive_dev_brief(
+                    title=row.title,
+                    description=row.description or "",
+                    short_summary=short_summary,
+                    source_name=row.source.name if row.source else (row.author or ""),
+                    source_kind=row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog"),
+                    url=row.url,
+                )
             updated += 1
 
     if updated > 0:
