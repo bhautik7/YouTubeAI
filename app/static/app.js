@@ -131,7 +131,8 @@
 
   function readViewMode() {
     const val = localStorage.getItem(STORAGE_KEYS.viewMode);
-    return val === "compact" ? "compact" : "cards";
+    if (val === "compact" || val === "cards") return val;
+    return typeof window !== "undefined" && Number(window.innerWidth) >= 1024 ? "compact" : "cards";
   }
 
   function writeViewMode(mode) {
@@ -1062,7 +1063,7 @@
 
       const sourceSpan = el(
         "span",
-        "shrink-0 max-w-[130px] truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400",
+        "shrink-0 max-w-[140px] truncate text-xs font-medium text-zinc-700 dark:text-zinc-300",
         item.source_name || "Source"
       );
       left.appendChild(sourceSpan);
@@ -1191,15 +1192,15 @@
       // Blog / Wire Card
       const card = el(
         "article",
-        `feed-card flex flex-col rounded-xl border border-zinc-200/90 bg-white p-4 transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 ${
+        `feed-card flex h-full flex-col rounded-xl border border-zinc-200/90 bg-white p-4 transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 ${
           item._seen ? "opacity-55" : ""
         }`
       );
       card.setAttribute("data-item-card", String(item.id));
 
       const top = el("div", "mb-1.5 flex items-center justify-between gap-2");
-      const topLeft = el("div", "flex min-w-0 items-center gap-2");
-      topLeft.appendChild(el("span", "truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400", item.source_name || "Source"));
+      const topLeft = el("div", "flex min-w-0 items-center gap-1.5");
+      topLeft.appendChild(el("span", "truncate text-xs font-medium text-zinc-700 dark:text-zinc-300", item.source_name || "Source"));
       const impLabel = item.dev_brief && item.dev_brief.impact_label ? item.dev_brief.impact_label : "";
       if (impLabel) {
         const impClass =
@@ -1248,12 +1249,12 @@
       }
       top.appendChild(topLeft);
 
-      const timeEl = el("time", "relative-time shrink-0 font-mono text-[11px] text-zinc-400 dark:text-zinc-500", formatShortDate(item.published_at));
+      const timeEl = el("time", "relative-time shrink-0 font-mono text-xs text-zinc-600 dark:text-zinc-300", formatShortDate(item.published_at));
       if (item.published_at) timeEl.setAttribute("datetime", item.published_at);
       top.appendChild(timeEl);
       card.appendChild(top);
 
-      const h3 = el("h3", "text-[14px] font-semibold leading-snug text-zinc-950 dark:text-zinc-100");
+      const h3 = el("h3", "text-[16px] font-semibold leading-snug text-zinc-950 dark:text-zinc-50");
       const titleLink = el("a", "card-link inline-block hover:text-blue-600 dark:hover:text-blue-400", item.title || "Untitled");
       titleLink.href = safeHttpUrl(item.url);
       titleLink.target = "_blank";
@@ -1375,7 +1376,7 @@
       } else if (activeTab === "videos") {
         feedList.className = "grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3";
       } else {
-        feedList.className = "grid grid-cols-1 items-start gap-4 md:grid-cols-2";
+        feedList.className = "grid grid-cols-1 gap-4 md:grid-cols-2";
       }
 
       const frag = document.createDocumentFragment();
@@ -1537,8 +1538,28 @@
       });
     }
 
-    // Press '/' anywhere outside inputs to focus the visible search box
+    // Mobile expandable search toggle
+    const mobileSearchToggleBtn = document.getElementById("mobile-search-toggle-btn");
+    const mobileSearchRow = document.getElementById("mobile-search-row");
+    const mobileSearchInput = document.getElementById("mobile-search-input");
+    if (mobileSearchToggleBtn && mobileSearchRow) {
+      mobileSearchToggleBtn.addEventListener("click", () => {
+        const isHidden = mobileSearchRow.classList.toggle("hidden");
+        mobileSearchToggleBtn.setAttribute("aria-expanded", isHidden ? "false" : "true");
+        if (!isHidden && mobileSearchInput) {
+          mobileSearchInput.focus();
+        }
+      });
+    }
+
+    // Press Escape to close open <details> menus (Filters, header overflow)
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.querySelectorAll("details[open]").forEach((d) => {
+          d.open = false;
+        });
+        return;
+      }
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (document.activeElement?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) {

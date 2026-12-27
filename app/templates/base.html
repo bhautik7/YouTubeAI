@@ -67,6 +67,20 @@
     .animate-spin-sync {
       animation: spin-slow 0.9s linear infinite;
     }
+    .no-scrollbar {
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    @media (max-width: 1100px) {
+      .filters-menu {
+        left: 0 !important;
+        right: auto !important;
+        max-width: calc(100vw - 2rem);
+      }
+    }
   </style>
 </head>
 <body class="min-h-screen bg-[#FAFAFA] text-zinc-900 antialiased transition-colors duration-200 dark:bg-[#0A0A0B] dark:text-zinc-100">
@@ -211,25 +225,54 @@
       </div>
     </div>
 
-    <!-- Mobile Tabs & Brief Trigger -->
+    <!-- Mobile Tabs, Brief & Expandable Full-Width Search -->
     <div class="flex items-center justify-between gap-2 border-t border-zinc-200/80 px-4 py-2 dark:border-zinc-800/80 sm:hidden">
-      <div class="inline-flex overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
-        <a href="/?tab=today" data-tab-link="today" class="shrink-0 rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'today' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Today</a>
-        <a href="/?tab=coding" data-tab-link="coding" class="shrink-0 rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'coding' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Tools</a>
-        <a href="/?tab=repos" data-tab-link="repos" class="shrink-0 rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'repos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Repos</a>
-        <a href="/?tab=breaking" data-tab-link="breaking" class="shrink-0 rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'breaking' %}bg-white text-rose-600 dark:bg-zinc-800 dark:text-rose-400{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Breaking</a>
-        <a href="/?tab=saved" data-tab-link="saved" class="shrink-0 rounded-md px-2 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-500 dark:text-zinc-400{% endif %}">Saved</a>
+      <div class="relative min-w-0 flex-1">
+        <div class="no-scrollbar flex overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 pr-6 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
+          <a href="/?tab=today" data-tab-link="today" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'today' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Today</a>
+          <a href="/?tab=coding" data-tab-link="coding" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'coding' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Tools</a>
+          <a href="/?tab=repos" data-tab-link="repos" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'repos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Repos</a>
+          <a href="/?tab=breaking" data-tab-link="breaking" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'breaking' %}bg-white text-rose-600 dark:bg-zinc-800 dark:text-rose-400{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Breaking</a>
+          <a href="/?tab=saved" data-tab-link="saved" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Saved</a>
+        </div>
+        <div aria-hidden="true" class="pointer-events-none absolute inset-y-0 right-0 w-6 rounded-r-lg bg-gradient-to-l from-zinc-100 to-transparent dark:from-zinc-900"></div>
       </div>
       <button
         id="mobile-daily-brief-btn"
         type="button"
-        class="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+        class="shrink-0 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
       >
         Brief
       </button>
-      <form method="get" action="/" class="flex-1">
+      <button
+        id="mobile-search-toggle-btn"
+        type="button"
+        aria-expanded="false"
+        aria-controls="mobile-search-row"
+        aria-label="Open search"
+        title="Search"
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+      >
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
+        </svg>
+      </button>
+    </div>
+
+    <!-- Expandable Full-Width Mobile Search Row -->
+    <div id="mobile-search-row" class="{% if not q %}hidden {% endif %}border-t border-zinc-200/80 px-4 py-2 dark:border-zinc-800/80 sm:hidden">
+      <form method="get" action="/" class="flex items-center gap-2">
         <input type="hidden" name="tab" value="{{ tab }}" />
-        <input type="search" name="q" value="{{ q|default('') }}" placeholder="Search..." class="w-full rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100" />
+        <label for="mobile-search-input" class="sr-only">Search</label>
+        <input
+          id="mobile-search-input"
+          type="search"
+          name="q"
+          value="{{ q|default('') }}"
+          placeholder="Search AI updates, repos, SDKs..."
+          class="w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 placeholder-zinc-400 focus:border-blue-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+        />
+        <button type="submit" class="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white">Go</button>
       </form>
     </div>
   </header>
