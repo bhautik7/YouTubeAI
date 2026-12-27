@@ -706,78 +706,7 @@
       } catch {
         return 0;
       }
-      // ---------------------------------------------------------------------------
-  // 11. Global Helpers (work on /, /models, /brief/*, and /sources)
-  // ---------------------------------------------------------------------------
-  const globalMobileSearchToggle = document.getElementById("mobile-search-toggle-btn");
-  const globalMobileSearchRow = document.getElementById("mobile-search-row");
-  const globalMobileSearchInput = document.getElementById("mobile-search-input");
-  if (globalMobileSearchToggle && globalMobileSearchRow) {
-    globalMobileSearchToggle.addEventListener("click", () => {
-      const isHidden = globalMobileSearchRow.classList.toggle("hidden");
-      globalMobileSearchToggle.setAttribute("aria-expanded", isHidden ? "false" : "true");
-      if (!isHidden && globalMobileSearchInput) {
-        globalMobileSearchInput.focus();
-      }
-    });
-  }
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      document.querySelectorAll("details[open]").forEach((d) => {
-        d.open = false;
-      });
-      return;
-    }
-    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) {
-      return;
-    }
-    const searchInputs = Array.from(document.querySelectorAll('input[name="q"]'));
-    const visible = searchInputs.find((inp) => inp.offsetParent !== null) || document.getElementById("global-search");
-    if (visible) {
-      e.preventDefault();
-      visible.focus();
-      if (typeof visible.select === "function") visible.select();
-    }
-  });
-
-  document.addEventListener("click", async (e) => {
-    // Close open <details> menus (Filters, header overflow) on outside click
-    document.querySelectorAll("details[open]").forEach((d) => {
-      if (!d.contains(e.target)) d.open = false;
-    });
-
-    const starterBtn = e.target.closest(".ask-starter-btn");
-    if (starterBtn) {
-      const promptText = starterBtn.getAttribute("data-ask-starter") || "";
-      const inputEl = document.getElementById("ask-question-input");
-      const formEl = document.getElementById("ask-feed-form");
-      if (inputEl && formEl && promptText) {
-        inputEl.value = promptText;
-        formEl.requestSubmit();
-      }
-      return;
-    }
-
-    const copyBtn = e.target.closest(".copy-cmd-btn");
-    if (!copyBtn) return;
-    const cmd = copyBtn.getAttribute("data-copy-cmd") || "";
-    if (!cmd) return;
-    try {
-      await navigator.clipboard.writeText(cmd);
-      const prev = copyBtn.textContent;
-      copyBtn.textContent = "Copied!";
-      setTimeout(() => {
-        copyBtn.textContent = prev || "Copy";
-      }, 1200);
-      showToast("Copied to clipboard.");
-    } catch {
-      showToast("Copy failed—select and copy manually.", true);
-    }
-  });
-})();
+    })();
 
     // Record visit timestamp after user spends a few seconds on the page
     setTimeout(() => {
@@ -1435,78 +1364,7 @@
     const initialMustKnowNodes = (() => {
       const list = document.getElementById("must-know-list");
       return list ? Array.from(list.children).map((node) => node.cloneNode(true)) : [];
-      // ---------------------------------------------------------------------------
-  // 11. Global Helpers (work on /, /models, /brief/*, and /sources)
-  // ---------------------------------------------------------------------------
-  const globalMobileSearchToggle = document.getElementById("mobile-search-toggle-btn");
-  const globalMobileSearchRow = document.getElementById("mobile-search-row");
-  const globalMobileSearchInput = document.getElementById("mobile-search-input");
-  if (globalMobileSearchToggle && globalMobileSearchRow) {
-    globalMobileSearchToggle.addEventListener("click", () => {
-      const isHidden = globalMobileSearchRow.classList.toggle("hidden");
-      globalMobileSearchToggle.setAttribute("aria-expanded", isHidden ? "false" : "true");
-      if (!isHidden && globalMobileSearchInput) {
-        globalMobileSearchInput.focus();
-      }
-    });
-  }
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      document.querySelectorAll("details[open]").forEach((d) => {
-        d.open = false;
-      });
-      return;
-    }
-    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) {
-      return;
-    }
-    const searchInputs = Array.from(document.querySelectorAll('input[name="q"]'));
-    const visible = searchInputs.find((inp) => inp.offsetParent !== null) || document.getElementById("global-search");
-    if (visible) {
-      e.preventDefault();
-      visible.focus();
-      if (typeof visible.select === "function") visible.select();
-    }
-  });
-
-  document.addEventListener("click", async (e) => {
-    // Close open <details> menus (Filters, header overflow) on outside click
-    document.querySelectorAll("details[open]").forEach((d) => {
-      if (!d.contains(e.target)) d.open = false;
-    });
-
-    const starterBtn = e.target.closest(".ask-starter-btn");
-    if (starterBtn) {
-      const promptText = starterBtn.getAttribute("data-ask-starter") || "";
-      const inputEl = document.getElementById("ask-question-input");
-      const formEl = document.getElementById("ask-feed-form");
-      if (inputEl && formEl && promptText) {
-        inputEl.value = promptText;
-        formEl.requestSubmit();
-      }
-      return;
-    }
-
-    const copyBtn = e.target.closest(".copy-cmd-btn");
-    if (!copyBtn) return;
-    const cmd = copyBtn.getAttribute("data-copy-cmd") || "";
-    if (!cmd) return;
-    try {
-      await navigator.clipboard.writeText(cmd);
-      const prev = copyBtn.textContent;
-      copyBtn.textContent = "Copied!";
-      setTimeout(() => {
-        copyBtn.textContent = prev || "Copy";
-      }, 1200);
-      showToast("Copied to clipboard.");
-    } catch {
-      showToast("Copy failed—select and copy manually.", true);
-    }
-  });
-})();
+    })();
 
     function updateMustKnowForStack(personalized) {
       const mustKnowSection = document.getElementById("must-know-section");
@@ -1623,15 +1481,21 @@
         if (feedEmptyState) {
           feedEmptyState.classList.remove("hidden");
           if (feedEmptyText) {
+            const winLabel = currentDays === 1 ? "24 hours" : `${currentDays} days`;
             if (activeTab === "saved") {
               feedEmptyText.textContent = "No saved items yet. Click the bookmark icon on any card or row to save it locally.";
             } else if (activeTab === "breaking") {
-              const winLabel = currentDays === 1 ? "24 hours" : `${currentDays} days`;
               feedEmptyText.textContent = `No breaking changes in the last ${winLabel}.`;
+            } else if (activeTab === "videos") {
+              feedEmptyText.textContent = `No videos uploaded in the last ${winLabel}. Try switching to 7d or 30d.`;
+            } else if (activeTab === "coding") {
+              feedEmptyText.textContent = `No AI coding tool updates in the last ${winLabel}. Try switching to 7d or 30d.`;
+            } else if (activeTab === "repos") {
+              feedEmptyText.textContent = `No repo releases or trending repos in the last ${winLabel}. Try switching to 7d or 30d.`;
             } else if (heroVisible && personalized.length > 0) {
               feedEmptyText.textContent = "All matching items are highlighted in Must Know Today above.";
             } else {
-              feedEmptyText.textContent = "No items match your current filters. Try expanding the time window or resetting hidden items.";
+              feedEmptyText.textContent = `No items match your current filters in the last ${winLabel}. Try expanding the time window or resetting filters.`;
             }
           }
         }
@@ -1694,7 +1558,8 @@
         return;
       }
 
-      const params = new URLSearchParams({ days: String(currentDays), limit: "100" });
+      const fetchLimit = ["coding", "repos", "breaking"].includes(activeTab) ? "250" : "100";
+      const params = new URLSearchParams({ days: String(currentDays), limit: fetchLimit });
       if (activeTab === "videos") params.set("item_type", "video");
       else if (activeTab === "blogs") params.set("item_type", "blog");
       if (currentQuery) params.set("q", currentQuery);
