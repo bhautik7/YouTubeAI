@@ -18,9 +18,10 @@ USER_AGENT = "YouTubeAI-Aggregator/1.0 (+https://github.com/youtubeai)"
 
 TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Models": (
-        "openai", "gpt-4", "gpt-5", "chatgpt", "o1", "o3", "o4", "claude", "anthropic",
-        "sonnet", "opus", "gemini", "deepmind", "gemma", "llama", "deepseek", "qwen",
-        "mistral", "grok", "model", "weights", "multimodal", "sora", "veo",
+        "gpt-4", "gpt-5", "o1", "o3", "o4", "claude", "sonnet", "opus", "haiku",
+        "gemini", "gemma", "llama", "deepseek", "qwen", "mistral", "grok",
+        "model release", "new model", "open weights", "weights", "multimodal",
+        "sora", "veo", "context window", "benchmark",
     ),
     "Agents": (
         "agent", "agentic", "mcp", "tool use", "workflow", "autonomous", "claude code",
@@ -57,9 +58,40 @@ TECH_STACK_KEYWORDS: dict[str, tuple[str, ...]] = {
 TECH_STACK_OPTIONS: tuple[str, ...] = tuple(TECH_STACK_KEYWORDS.keys())
 
 _BREAKING_RE = re.compile(
-    r"\b(breaking\s+change|breaking:|deprecated|deprecation|removed\s+support|migration\s+guide|end[\s-]of[\s-]life|sunset|incompatible)\b",
+    r"\b(breaking\s+change|breaking:|deprecated|deprecation|removed\s+support|migration\s+guide|end[\s-]of[\s-]life|sunset|incompatible|dropped\s+support)\b",
     re.IGNORECASE,
 )
+_SECURITY_RE = re.compile(
+    r"\b(cve-\d{4}-\d+|security\s+(?:fix|patch|advisory|vulnerability|update)|vulnerability|rce|xss|csrf|prompt\s+injection\s+fix|exploit)\b",
+    re.IGNORECASE,
+)
+_NEW_MODEL_RE = re.compile(
+    r"\b(introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(gpt|claude|opus|sonnet|gemini|llama|deepseek|qwen|mistral|grok|o3|o4|gemma)\b|\b(gpt-5|claude\s+(?:opus|sonnet|haiku)\s+\d|gemini\s+\d|llama\s+4|deepseek-[rv]\d|qwen\s*3)\b",
+    re.IGNORECASE,
+)
+_PRICE_API_RE = re.compile(
+    r"\b(pricing|price\s+cut|cheaper|per\s+million\s+tokens|api\s+update|rate\s+limit|batch\s+api|context\s+caching)\b",
+    re.IGNORECASE,
+)
+_NOISY_RELEASE_RE = re.compile(
+    r"(?:^|\b)(?:trunk/|viable/|nightly|canary|snapshot|dev\d+|b\d{3,}\b|(?:[-._]|^)(?:alpha|beta|rc\d*|pre)\b|v?\d+\.\d+\.\d+(?:[-.]?(?:rc|alpha|beta|dev)\d*))",
+    re.IGNORECASE,
+)
+_MAJOR_SEMVER_RE = re.compile(r"\bv?([1-9]\d*)\.0\.0\b")
+_COMPANY_NEWS_RE = re.compile(
+    r"\b(office|headquarters|hiring|campus|lawsuit|funding|valuation|acquisition|board\s+of\s+directors|policy\s+paper|government\s+contract)\b",
+    re.IGNORECASE,
+)
+
+
+def is_noisy_release(title: str, source_kind: str = "") -> bool:
+    """Return True for CI/nightly/pre-release/build-hash release tags (trunk/*, viable/*, alpha, rc, b13733)."""
+    t = (title or "").strip()
+    if not t:
+        return False
+    if source_kind and source_kind != "github_release":
+        return False
+    return bool(_NOISY_RELEASE_RE.search(t))
 
 
 def extract_stack_tags(title: str, description: str = "", source_name: str = "") -> list[str]:
@@ -71,8 +103,32 @@ def extract_stack_tags(title: str, description: str = "", source_name: str = "")
     return matched[:4]
 
 
-def detect_breaking_change(title: str, description: str = "") -> bool:
-    return bool(_BREAKING_RE.search(f"{title} {description}"))
+def detect_breaking_change(title: str, description: str = "", source_kind: str = "") -> bool:
+    combined = f"{title} {description}"
+    if _BREAKING_RE.search(combined):
+        return True
+    if source_kind == "github_release" and _MAJOR_SEMVER_RE.search(title or ""):
+        return True
+    return False
+
+
+def classify_impact_label(
+    title: str,
+    description: str = "",
+    source_kind: str = "",
+    is_breaking: bool = False,
+) -> str:
+    """Classify an item into a single crisp impact badge: BREAKING, SECURITY, NEW MODEL, PRICE / API, or ''."""
+    combined = f"{title} {description}"
+    if is_breaking or detect_breaking_change(title, description, source_kind):
+        return "BREAKING"
+    if _SECURITY_RE.search(combined):
+        return "SECURITY"
+    if _NEW_MODEL_RE.search(title or "") or (_NEW_MODEL_RE.search(combined) and not _COMPANY_NEWS_RE.search(title or "")):
+        return "NEW MODEL"
+    if _PRICE_API_RE.search(combined):
+        return "PRICE / API"
+    return ""
 
 # Channels that cover broader tech/gaming/interviews and require an AI keyword match
 MIXED_TOPIC_SOURCES: set[str] = {
@@ -189,15 +245,21 @@ def clean_html_text(raw: str | None, max_len: int = 800) -> str:
 
 
 def detect_tags(title: str, description: str, category: str) -> str:
-    haystack = f"{title} {description} {category}".lower()
+    content_haystack = f"{title} {description}".lower()
+    is_company_news = bool(_COMPANY_NEWS_RE.search(title or ""))
     matched: list[str] = []
     for tag, keywords in TOPIC_KEYWORDS.items():
-        if any(kw in haystack for kw in keywords):
+        if tag == "Models" and is_company_news and not _NEW_MODEL_RE.search(title or ""):
+            continue
+        if any(kw in content_haystack for kw in keywords):
             matched.append(tag)
         if len(matched) >= 4:
             break
-    if not matched and category:
-        matched.append(category)
+    if not matched:
+        if is_company_news:
+            matched.append("Company")
+        elif category:
+            matched.append(category)
     return ",".join(matched)
 
 

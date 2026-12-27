@@ -1,4 +1,4 @@
-"""Curated AI Model Tracker catalog for software developers (pricing, context, strengths, API IDs)."""
+"""Curated AI Model Tracker catalog for software developers (pricing, context, strengths, API IDs, last verified date)."""
 
 from typing import TypedDict
 
@@ -15,13 +15,42 @@ class ModelEntry(TypedDict):
     best_for: str
     capabilities: list[str]
     docs_url: str
+    last_verified: str
 
 
 MODEL_CATALOG: list[ModelEntry] = [
     {
-        "name": "Gemini 2.5 Pro",
+        "name": "Claude Opus 5.6",
+        "provider": "Anthropic",
+        "api_id": "claude-opus-5-6",
+        "context_window": "200K",
+        "input_per_1m": "$15.00",
+        "output_per_1m": "$75.00",
+        "open_weights": False,
+        "category": "Frontier",
+        "best_for": "Complex system design, multi-file debugging, autonomous long-horizon coding",
+        "capabilities": ["Coding", "Reasoning", "Agents", "Tool Use"],
+        "docs_url": "https://docs.anthropic.com/en/docs/about-claude/models",
+        "last_verified": "2026-12-27",
+    },
+    {
+        "name": "Claude Sonnet 4.5",
+        "provider": "Anthropic",
+        "api_id": "claude-sonnet-4-5",
+        "context_window": "200K",
+        "input_per_1m": "$3.00",
+        "output_per_1m": "$15.00",
+        "open_weights": False,
+        "category": "Frontier",
+        "best_for": "Daily agentic coding, refactoring, Claude Code & MCP workflows",
+        "capabilities": ["Coding", "Agents", "Vision", "Tool Use"],
+        "docs_url": "https://docs.anthropic.com/en/docs/about-claude/models",
+        "last_verified": "2026-12-27",
+    },
+    {
+        "name": "Gemini 3.5 Pro",
         "provider": "Google",
-        "api_id": "gemini-2.5-pro",
+        "api_id": "gemini-3.5-pro",
         "context_window": "1M",
         "input_per_1m": "$1.25",
         "output_per_1m": "$10.00",
@@ -30,6 +59,7 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "Large-repo coding, long-context architecture, multimodal reasoning",
         "capabilities": ["Coding", "Reasoning", "Vision", "Long Context"],
         "docs_url": "https://ai.google.dev/gemini-api/docs/models",
+        "last_verified": "2026-12-27",
     },
     {
         "name": "Gemini 3.5 Flash-Lite",
@@ -43,32 +73,21 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "High-volume summarization, batch pipelines, fast agent loops",
         "capabilities": ["Low Cost", "Fast", "JSON", "Long Context"],
         "docs_url": "https://ai.google.dev/gemini-api/docs/models",
+        "last_verified": "2026-12-27",
     },
     {
-        "name": "Claude Sonnet 4",
-        "provider": "Anthropic",
-        "api_id": "claude-sonnet-4-20250514",
-        "context_window": "200K",
-        "input_per_1m": "$3.00",
-        "output_per_1m": "$15.00",
+        "name": "OpenAI GPT-5",
+        "provider": "OpenAI",
+        "api_id": "gpt-5",
+        "context_window": "400K",
+        "input_per_1m": "$1.25",
+        "output_per_1m": "$10.00",
         "open_weights": False,
         "category": "Frontier",
-        "best_for": "Agentic coding, multi-file refactoring, Claude Code & MCP workflows",
-        "capabilities": ["Coding", "Agents", "Vision", "Tool Use"],
-        "docs_url": "https://docs.anthropic.com/en/docs/about-claude/models",
-    },
-    {
-        "name": "Claude Opus 4",
-        "provider": "Anthropic",
-        "api_id": "claude-opus-4-20250514",
-        "context_window": "200K",
-        "input_per_1m": "$15.00",
-        "output_per_1m": "$75.00",
-        "open_weights": False,
-        "category": "Frontier",
-        "best_for": "Complex system design, hard debugging, autonomous long-horizon tasks",
-        "capabilities": ["Coding", "Reasoning", "Agents", "Tool Use"],
-        "docs_url": "https://docs.anthropic.com/en/docs/about-claude/models",
+        "best_for": "Full-stack coding, structured outputs, Codex & tool-calling workflows",
+        "capabilities": ["Coding", "Reasoning", "JSON", "Tool Use"],
+        "docs_url": "https://platform.openai.com/docs/models",
+        "last_verified": "2026-12-27",
     },
     {
         "name": "OpenAI o4-mini",
@@ -82,19 +101,7 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "Cost-efficient coding & math reasoning, CI/test triage",
         "capabilities": ["Coding", "Reasoning", "Low Cost", "Tool Use"],
         "docs_url": "https://platform.openai.com/docs/models",
-    },
-    {
-        "name": "GPT-4.1",
-        "provider": "OpenAI",
-        "api_id": "gpt-4.1",
-        "context_window": "1M",
-        "input_per_1m": "$2.00",
-        "output_per_1m": "$8.00",
-        "open_weights": False,
-        "category": "Frontier",
-        "best_for": "Instruction following, structured outputs, long-context code review",
-        "capabilities": ["Coding", "JSON", "Long Context", "Tool Use"],
-        "docs_url": "https://platform.openai.com/docs/models",
+        "last_verified": "2026-12-27",
     },
     {
         "name": "DeepSeek-R1",
@@ -108,6 +115,7 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "Self-hosted reasoning & coding via vLLM / Ollama",
         "capabilities": ["Open Weights", "Reasoning", "Coding", "Low Cost"],
         "docs_url": "https://api-docs.deepseek.com/",
+        "last_verified": "2026-12-27",
     },
     {
         "name": "Qwen3 Coder",
@@ -121,6 +129,7 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "Local IDE autocomplete & open-weight agentic coding",
         "capabilities": ["Open Weights", "Coding", "Local LLM", "Low Cost"],
         "docs_url": "https://huggingface.co/Qwen",
+        "last_verified": "2026-12-27",
     },
     {
         "name": "Llama 4 Scout",
@@ -134,6 +143,7 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "Ultra-long context self-hosting and fast MoE inference on Groq/vLLM",
         "capabilities": ["Open Weights", "Long Context", "Fast", "Low Cost"],
         "docs_url": "https://huggingface.co/meta-llama",
+        "last_verified": "2026-12-27",
     },
     {
         "name": "GPT-OSS 120B (Groq)",
@@ -147,5 +157,6 @@ MODEL_CATALOG: list[ModelEntry] = [
         "best_for": "Ultra-low-latency open-weight reasoning and JSON extraction on Groq",
         "capabilities": ["Open Weights", "Fast", "Low Cost", "Reasoning"],
         "docs_url": "https://console.groq.com/docs/models",
+        "last_verified": "2026-12-27",
     },
 ]

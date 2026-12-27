@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import Settings, get_settings
 from app.models import DailyBrief, FeedItem, Source
 from app.schemas import BriefItemOut, DailyBriefResponse, TryTodayOut
-from app.services.fetcher import TOPIC_KEYWORDS, is_ai_relevant, is_youtube_short
+from app.services.fetcher import TOPIC_KEYWORDS, is_ai_relevant, is_noisy_release, is_youtube_short
 from app.services.ranking import ItemCluster, cluster_items_by_similarity
 from app.services.summarizer import derive_dev_brief
 from app.services.llm import (
@@ -89,7 +89,10 @@ def sample_brief_candidates(
         eligible: list[FeedItem] = []
         for row in rows:
             src_name = row.source.name if row.source else (row.author or "")
+            src_kind = row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog")
             if row.item_type == "video" and is_youtube_short(row.url, row.title, row.description or ""):
+                continue
+            if is_noisy_release(row.title, src_kind):
                 continue
             if not is_ai_relevant(row.title, row.description or "", src_name):
                 continue
@@ -439,14 +442,16 @@ def _build_try_today(
     if not pool:
         return None
 
-    # Prefer github_release, github_trending, or coding-tool items
+    # Prefer stable github_release, github_trending, or coding-tool items (never pre-release/rc/alpha)
+    stable_pool = [it for it in pool if not is_noisy_release(it.title, "github_release")]
+    candidates = stable_pool or pool
     preferred = [
         it
-        for it in pool
+        for it in candidates
         if it.source_kind in ("github_release", "github_trending")
         or any(k in it.title.lower() for k in ("cursor", "claude code", "codex", "copilot", "ollama", "vllm", "mcp", "sdk", "cli"))
     ]
-    chosen = preferred[0] if preferred else pool[0]
+    chosen = preferred[0] if preferred else candidates[0]
     dev = derive_dev_brief(
         title=chosen.title,
         description=chosen.what_changed,
@@ -600,12 +605,29 @@ def get_stored_daily_brief(
     settings_obj: Settings | None = None,
 ) -> DailyBriefResponse:
     """Serve the latest stored DailyBrief with 0 LLM calls, or deterministic zero-LLM cold-start fallback."""
+    settings = settings_obj or get_settings()
+    ref_now = _ensure_utc(now or datetime.now(timezone.utc))
+
     latest = (
         db.query(DailyBrief)
         .order_by(DailyBrief.brief_date.desc(), DailyBrief.updated_at.desc())
         .first()
     )
-    if latest is not None:
+    has_newer_items = (
+        latest is not None
+        and latest.updated_at is not None
+        and db.query(FeedItem.id)
+        .filter(FeedItem.published_at > _ensure_utc(latest.updated_at))
+        .first()
+        is not None
+    )
+    is_stale = (
+        latest is not None
+        and latest.updated_at is not None
+        and (ref_now - _ensure_utc(latest.updated_at)).total_seconds() > 36 * 3600
+        and has_newer_items
+    )
+    if latest is not None and not is_stale:
         raw_json = latest.sections_json or {}
         trending = [
             BriefItemOut.model_validate(item)
@@ -638,9 +660,7 @@ def get_stored_daily_brief(
             cached=True,
         )
 
-    # Cold start / empty daily_briefs: deterministic zero-LLM construction from current DB items
-    settings = settings_obj or get_settings()
-    ref_now = _ensure_utc(now or datetime.now(timezone.utc))
+    # Cold start / empty or stale (>36h) daily_briefs: deterministic zero-LLM construction from current DB items
     selected_items, window_label, source_distribution = sample_brief_candidates(
         db, now=ref_now, settings_obj=settings
     )

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import Settings, get_settings
 from app.models import FeedItem, RankedFeedCache, Source
 from app.schemas import ScoreBreakdown
-from app.services.fetcher import is_ai_relevant, is_youtube_short
+from app.services.fetcher import is_ai_relevant, is_noisy_release, is_youtube_short
 
 logger = logging.getLogger(__name__)
 
@@ -484,7 +484,10 @@ def rebuild_ranked_feed_cache(
     for row in rows:
         src = source_map.get(row.source_id) or row.source
         source_name = src.name if src else (row.author or "")
+        source_kind = src.source_kind if src else ("youtube" if row.item_type == "video" else "blog")
         if row.item_type == "video" and is_youtube_short(row.url, row.title, row.description or ""):
+            continue
+        if is_noisy_release(row.title, source_kind):
             continue
         if not is_ai_relevant(row.title, row.description or "", source_name):
             continue
@@ -543,3 +546,28 @@ def rebuild_ranked_feed_cache(
 
     db.commit()
     return len(scored)
+
+
+def group_repo_releases(items: list) -> list:
+    """Collapse multiple github_release cards from the same repo into one card (e.g. 'llama.cpp: 9 builds')."""
+    repo_counts: dict[str, int] = {}
+    for it in items:
+        if getattr(it, "source_kind", "") == "github_release":
+            name = getattr(it, "source_name", "") or ""
+            repo_counts[name] = repo_counts.get(name, 0) + 1
+
+    seen_repos: set[str] = set()
+    grouped: list = []
+    for it in items:
+        if getattr(it, "source_kind", "") == "github_release":
+            name = getattr(it, "source_name", "") or ""
+            if name in seen_repos:
+                continue
+            seen_repos.add(name)
+            cnt = repo_counts.get(name, 1)
+            if cnt > 1 and hasattr(it, "model_copy"):
+                short_name = name.split("/")[-1] if "/" in name else name
+                label = "builds" if "llama" in short_name.lower() else "releases"
+                it = it.model_copy(update={"title": f"{it.title} ({short_name}: {cnt} {label})"})
+        grouped.append(it)
+    return grouped

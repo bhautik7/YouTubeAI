@@ -717,20 +717,21 @@ def test_phase1_dev_hub_today_why_care_and_try_today(client, seeded_pg_session):
     seeded_pg_session.add(item)
     seeded_pg_session.commit()
 
-    # Default homepage renders Today hub with Must Know Today + Why you should care + My Stack
+    # Default homepage renders Today hub with Must Know Today + Stack chips + Filters menu
     home = client.get("/")
     assert home.status_code == 200
     assert "Must Know Today" in home.text
-    assert "Why you should care:" in home.text
-    assert "My Stack:" in home.text
+    assert 'aria-label="My Tech Stack"' in home.text
     assert "Since last visit" in home.text
+    # Boilerplate template why_care should NOT be injected when no real LLM dev_brief exists
+    assert "New release in" not in home.text
 
-    # API items include structured dev_brief with why_care & install_cmd
+    # API items include structured dev_brief with accurate install_cmd (and empty why_care until LLM runs)
     items_resp = client.get("/api/items?item_type=blog&days=7")
     assert items_resp.status_code == 200
     matched = [it for it in items_resp.json() if it["external_id"] == "phase1-dev-hub-1"]
     assert len(matched) == 1
-    assert matched[0]["dev_brief"]["why_care"]
+    assert matched[0]["dev_brief"]["why_care"] == ""
     assert "claude-code" in matched[0]["dev_brief"]["install_cmd"]
 
     # Daily Brief includes try_today
@@ -789,3 +790,48 @@ def test_phase3_model_tracker_and_brief_permalink(client):
 
     bad_date = client.get("/brief/not-a-date")
     assert bad_date.status_code == 400
+
+
+def test_review_fixes_noise_filtering_must_know_tagging_and_branding(client, seeded_pg_session):
+    from app.services.fetcher import detect_tags, is_noisy_release
+    from app.services.summarizer import derive_dev_brief
+
+    # 1. Release noise filter drops CI/pre-release/build tags but keeps stable releases
+    assert is_noisy_release("trunk/a1b2c3d", "github_release") is True
+    assert is_noisy_release("viable/strict", "github_release") is True
+    assert is_noisy_release("b13733", "github_release") is True
+    assert is_noisy_release("v0.35.0rc1", "github_release") is True
+    assert is_noisy_release("v0.12.0-alpha.2", "github_release") is True
+    assert is_noisy_release("v0.36.0", "github_release") is False
+
+    # 2. Company office news is NOT tagged as Models
+    tags = detect_tags("OpenAI opens new Toronto office", "Expanding engineering campus in Canada.", "Model Releases")
+    assert "Models" not in tags.split(",")
+
+    # 3. Accurate CLI commands: no git clone for pytorch, --pre for RC releases
+    pt_brief = derive_dev_brief(
+        title="trunk/deadbeef",
+        source_name="pytorch/pytorch",
+        source_kind="github_release",
+        url="https://github.com/pytorch/pytorch/releases/tag/trunk/deadbeef",
+    )
+    assert pt_brief["install_cmd"] == ""
+    assert pt_brief["why_care"] == ""
+
+    rc_brief = derive_dev_brief(
+        title="v0.35.0rc1",
+        source_name="vllm-project/vllm",
+        source_kind="github_release",
+        url="https://github.com/vllm-project/vllm/releases/tag/v0.35.0rc1",
+    )
+    assert rc_brief["install_cmd"] == "pip install --pre -U vllm"
+
+    # 4. Sources page title uses DevAI Hub & Models page includes Last Verified
+    sources_html = client.get("/sources")
+    assert sources_html.status_code == 200
+    assert "Sources — DevAI Hub" in sources_html.text
+
+    models_html = client.get("/models")
+    assert models_html.status_code == 200
+    assert "Last Verified" in models_html.text
+    assert "Claude Opus 5.6" in models_html.text

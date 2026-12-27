@@ -12,11 +12,12 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import get_settings
 from app.models import FeedItem, RankedFeedCache, Source
 from app.schemas import DashboardStats, DevBriefOut, FeedItemOut, RankedFeedItemOut, ScoreBreakdown
-from app.services.fetcher import is_ai_relevant, is_youtube_short
+from app.services.fetcher import is_ai_relevant, is_noisy_release, is_youtube_short
 from app.services.ranking import (
     cluster_items_by_similarity,
     compute_item_score,
     deduplicate_feed_items,
+    group_repo_releases,
 )
 from app.services.summarizer import derive_dev_brief
 
@@ -288,7 +289,11 @@ def query_ranked_items(
             )
 
         if not ids or len(found_ids) == len(ids):
-            return deduplicate_feed_items(results)
+            clean = [
+                r for r in results
+                if not is_noisy_release(r.title, r.source_kind)
+            ]
+            return group_repo_releases(deduplicate_feed_items(clean))
 
     # Fallback when cache is empty, or when ?ids= requested items outside the cache
     fallback_query = (
@@ -346,6 +351,9 @@ def query_ranked_items(
         if row.item_type == "video" and is_youtube_short(row.url, row.title, row.description or ""):
             continue
         src_name = row.source.name if row.source else (row.author or "")
+        src_kind = row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog")
+        if is_noisy_release(row.title, src_kind):
+            continue
         if not is_ai_relevant(row.title, row.description or "", src_name):
             continue
         candidates.append(row)
@@ -386,7 +394,7 @@ def query_ranked_items(
                 cluster_source_names=cluster.cluster_source_names,
             )
         )
-    return deduplicate_feed_items(results)
+    return group_repo_releases(deduplicate_feed_items(results))
 
 
 def compute_stats(db: Session) -> DashboardStats:

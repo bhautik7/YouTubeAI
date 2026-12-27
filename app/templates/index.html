@@ -169,10 +169,11 @@
   class="feed-card flex flex-col rounded-xl border border-zinc-200/90 bg-white p-4 transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 {% if post.is_seen %}opacity-55{% endif %}"
 >
   <div class="mb-1.5 flex items-center justify-between gap-2">
-    <div class="flex min-w-0 items-center gap-2">
+    <div class="flex min-w-0 items-center gap-1.5">
       <span class="truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400">{{ post.source_name }}</span>
-      {% if post.dev_brief and post.dev_brief.is_breaking %}
-        <span class="shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300">⚠️ Breaking</span>
+      {% if post.dev_brief and post.dev_brief.impact_label %}
+        {% set imp = post.dev_brief.impact_label %}
+        <span class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold {% if imp == 'BREAKING' %}bg-rose-500/15 text-rose-700 dark:text-rose-300{% elif imp == 'SECURITY' %}bg-amber-500/15 text-amber-800 dark:text-amber-300{% elif imp == 'NEW MODEL' %}bg-violet-500/15 text-violet-700 dark:text-violet-300{% else %}bg-blue-500/15 text-blue-700 dark:text-blue-300{% endif %}">{{ imp }}</span>
       {% endif %}
       {% if cluster_cnt >= 2 %}
         <span class="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium {% if cluster_cnt >= 3 %}bg-amber-500/15 text-amber-700 dark:text-amber-300{% else %}bg-zinc-500/10 text-zinc-600 dark:text-zinc-300{% endif %}">
@@ -194,42 +195,16 @@
     </a>
   </h3>
 
-  {% if summary_blurb %}
-    <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">{{ summary_blurb }}</p>
-  {% endif %}
-
-  {% if post.dev_brief and post.dev_brief.why_care %}
-    <div class="mt-2.5 rounded-lg border border-blue-500/20 bg-blue-500/[0.04] px-2.5 py-2 text-[11px] leading-snug text-zinc-700 dark:border-blue-400/20 dark:bg-blue-500/[0.07] dark:text-zinc-300">
-      <span class="font-semibold text-blue-700 dark:text-blue-300">Why you should care:</span>
-      {{ post.dev_brief.why_care }}
-    </div>
+  {% set effect_line = (post.dev_brief.why_care if (post.dev_brief and post.dev_brief.why_care) else summary_blurb) %}
+  {% if effect_line %}
+    <p class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">{{ effect_line }}</p>
   {% endif %}
 
   {% if post.source_kind in ['github_trending', 'github_release'] and post.dev_brief and post.dev_brief.install_cmd %}
-    <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950">
+    <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950">
       <code class="truncate text-zinc-800 dark:text-zinc-200">{{ post.dev_brief.install_cmd }}</code>
       <button type="button" data-copy-cmd="{{ post.dev_brief.install_cmd|e }}" class="copy-cmd-btn shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-300">Copy</button>
     </div>
-  {% endif %}
-
-  {% if post.dev_brief and (post.dev_brief.what_changed or post.dev_brief.how_to_use or post.dev_brief.install_cmd) %}
-    <details class="mt-2 text-[11px] text-zinc-600 dark:text-zinc-400">
-      <summary class="cursor-pointer font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200">⚡ What changed &amp; how to use it</summary>
-      <div class="mt-1.5 space-y-1.5 rounded-lg bg-zinc-50 p-2.5 dark:bg-zinc-900/70">
-        {% if post.dev_brief.what_changed %}
-          <p><span class="font-semibold text-zinc-800 dark:text-zinc-200">Changed:</span> {{ post.dev_brief.what_changed }}</p>
-        {% endif %}
-        {% if post.dev_brief.how_to_use %}
-          <p><span class="font-semibold text-zinc-800 dark:text-zinc-200">How to use:</span> {{ post.dev_brief.how_to_use }}</p>
-        {% endif %}
-        {% if post.dev_brief.install_cmd %}
-          <div class="flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white px-2 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950">
-            <code class="truncate text-zinc-800 dark:text-zinc-200">{{ post.dev_brief.install_cmd }}</code>
-            <button type="button" data-copy-cmd="{{ post.dev_brief.install_cmd|e }}" class="copy-cmd-btn shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400">Copy</button>
-          </div>
-        {% endif %}
-      </div>
-    </details>
   {% endif %}
 
   <!-- Inline Blog Summary -->
@@ -278,46 +253,18 @@
 {% endmacro %}
 
 {% block content %}
-<!-- Feed Controls Bar (View Mode, Time Window, Hide Seen, Ask the Feed, Interests) -->
-<div class="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/70 pb-3.5 dark:border-zinc-800/70">
-  <div class="flex flex-wrap items-center gap-2.5">
-    <!-- Accessible Segmented View Toggle (Cards | Compact) -->
-    <div
-      role="group"
-      aria-label="View mode"
-      class="inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-[11px] font-medium dark:border-zinc-800 dark:bg-zinc-900"
-    >
-      <button
-        id="view-mode-cards-btn"
-        type="button"
-        data-view-mode="cards"
-        aria-pressed="true"
-        class="view-mode-btn rounded-md bg-white px-2.5 py-1 text-zinc-950 shadow-sm transition dark:bg-zinc-800 dark:text-white"
-      >
-        Cards
-      </button>
-      <button
-        id="view-mode-compact-btn"
-        type="button"
-        data-view-mode="compact"
-        aria-pressed="false"
-        class="view-mode-btn rounded-md px-2.5 py-1 text-zinc-500 transition hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
-      >
-        Compact
-      </button>
-    </div>
-
-    {% if tab in ['today', 'videos', 'blogs'] %}
-      <span class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></span>
-
-      <!-- Time Switcher (24h / 3d / 7d) -->
+<!-- Slim Controls Bar: Time Window, My Stack, Ask AI, and collapsible Filters menu -->
+<div class="mb-5 flex flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200/70 pb-3.5 dark:border-zinc-800/70">
+  <div class="flex flex-wrap items-center gap-2">
+    {% if tab in ['today', 'coding', 'repos', 'breaking', 'videos', 'blogs'] %}
+      <!-- Time Switcher (24h / 3d / 7d / 30d) -->
       <div class="inline-flex items-center gap-1 text-xs" role="group" aria-label="Time window">
-        {% for d, label in [(1, '24h'), (3, '3d'), (7, '7d')] %}
+        {% for d, label in [(1, '24h'), (3, '3d'), (7, '7d'), (30, '30d')] %}
           <button
             type="button"
             data-days-btn="{{ d }}"
             aria-pressed="{{ 'true' if current_days == d else 'false' }}"
-            class="days-btn rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition {% if current_days == d %}bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950{% else %}text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100{% endif %}"
+            class="days-btn rounded-md px-2 py-1 font-mono text-[11px] font-medium transition {% if current_days == d %}bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950{% else %}text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100{% endif %}"
           >
             {{ label }}
           </button>
@@ -325,31 +272,30 @@
       </div>
 
       <span class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></span>
-
-      <button
-        id="since-last-visit-btn"
-        type="button"
-        aria-pressed="false"
-        class="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-blue-400 dark:hover:text-blue-400"
-      >
-        <span>📰 Since last visit</span>
-        <span id="since-last-visit-count" class="hidden rounded-full bg-blue-500/15 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400">0</span>
-      </button>
-
-      <button
-        id="hide-seen-btn"
-        type="button"
-        data-hide-seen="{{ 'true' if current_hide_seen else 'false' }}"
-        aria-pressed="{{ 'true' if current_hide_seen else 'false' }}"
-        class="rounded-md px-2 py-1 text-[11px] font-medium transition {% if current_hide_seen %}bg-blue-500/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300{% else %}text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100{% endif %}"
-      >
-        {% if current_hide_seen %}Hiding seen{% else %}Hide seen{% endif %}
-      </button>
     {% endif %}
 
-    <span class="h-3.5 w-px bg-zinc-200 dark:bg-zinc-800" aria-hidden="true"></span>
+    <!-- 🎯 My Stack (inline, concise) -->
+    {% if tab in ['today', 'coding', 'repos', 'breaking', 'videos', 'blogs'] %}
+      <div class="flex flex-wrap items-center gap-1" role="group" aria-label="My Tech Stack">
+        {% for st in stack_list %}
+          <button
+            type="button"
+            data-stack-btn="{{ st }}"
+            aria-pressed="false"
+            class="stack-btn rounded-full border border-zinc-200/90 bg-white px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-blue-400 dark:hover:text-blue-300"
+          >
+            {{ st }}
+          </button>
+        {% endfor %}
+        <button id="clear-stack-btn" type="button" class="hidden ml-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">Reset</button>
+      </div>
+    {% endif %}
+  </div>
 
-    <!-- Ask the Feed Drawer Toggle -->
+  <div class="flex items-center gap-2">
+    <span id="feed-count-label" class="font-mono text-[11px] text-zinc-400 dark:text-zinc-500"></span>
+
+    <!-- Ask AI Toggle -->
     <button
       id="ask-feed-toggle-btn"
       type="button"
@@ -357,66 +303,79 @@
       aria-controls="ask-feed-panel"
       class="inline-flex items-center gap-1.5 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:border-blue-500 hover:bg-blue-500/15 dark:border-blue-400/30 dark:bg-blue-500/15 dark:text-blue-300"
     >
-      <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-      </svg>
       <span>💬 Ask AI</span>
     </button>
-  </div>
 
-  <!-- User Interest Picker & Dynamic Status -->
-  <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Your interests">
-    {% if tab in ['today', 'videos', 'blogs'] %}
-      {% for topic in topics_list %}
-        {% set is_selected = topic in current_selected_topics %}
+    <!-- Single Collapsible Filters Menu (View mode, Since last visit, Hide seen, Topics) -->
+    <details class="relative">
+      <summary class="inline-flex cursor-pointer list-none items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-300 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:text-white">
+        <span>Filters</span>
+        <span aria-hidden="true">▾</span>
+      </summary>
+      <div class="absolute right-0 z-20 mt-2 w-72 space-y-3 rounded-xl border border-zinc-200 bg-white p-3.5 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">Layout</span>
+          <div role="group" aria-label="View mode" class="inline-flex items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 text-[11px] font-medium dark:border-zinc-800 dark:bg-zinc-950">
+            <button id="view-mode-cards-btn" type="button" data-view-mode="cards" aria-pressed="true" class="view-mode-btn rounded-md bg-white px-2.5 py-0.5 text-zinc-950 shadow-sm transition dark:bg-zinc-800 dark:text-white">Cards</button>
+            <button id="view-mode-compact-btn" type="button" data-view-mode="compact" aria-pressed="false" class="view-mode-btn rounded-md px-2.5 py-0.5 text-zinc-500 transition hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white">Compact</button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            id="since-last-visit-btn"
+            type="button"
+            aria-pressed="false"
+            class="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300"
+          >
+            <span>📰 Since last visit</span>
+            <span id="since-last-visit-count" class="hidden rounded-full bg-blue-500/15 px-1.5 font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400">0</span>
+          </button>
+
+          <button
+            id="hide-seen-btn"
+            type="button"
+            data-hide-seen="{{ 'true' if current_hide_seen else 'false' }}"
+            aria-pressed="{{ 'true' if current_hide_seen else 'false' }}"
+            class="rounded-md border border-zinc-200 px-2.5 py-1 text-[11px] font-medium transition {% if current_hide_seen %}bg-blue-500/10 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300{% else %}text-zinc-500 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100{% endif %}"
+          >
+            {% if current_hide_seen %}Hiding seen{% else %}Hide seen{% endif %}
+          </button>
+        </div>
+
+        <div class="border-t border-zinc-200/80 pt-2.5 dark:border-zinc-800">
+          <div class="mb-1.5 flex items-center justify-between">
+            <span class="text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">Boost topics</span>
+            <button id="clear-topics-btn" type="button" class="{% if not current_selected_topics %}hidden {% endif %}text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">Clear</button>
+          </div>
+          <div class="flex flex-wrap gap-1.5" role="group" aria-label="Your interests">
+            {% for topic in topics_list %}
+              {% set is_selected = topic in current_selected_topics %}
+              <button
+                type="button"
+                data-topic-btn="{{ topic }}"
+                aria-pressed="{{ 'true' if is_selected else 'false' }}"
+                class="topic-btn rounded-full border px-2 py-0.5 text-[11px] font-medium transition {% if is_selected %}border-blue-500 bg-blue-500/10 text-blue-600 dark:border-blue-400 dark:bg-blue-500/15 dark:text-blue-300{% else %}border-zinc-200/90 text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200{% endif %}"
+              >
+                {{ topic }}
+              </button>
+            {% endfor %}
+          </div>
+        </div>
+
         <button
+          id="reset-not-interested-btn"
           type="button"
-          data-topic-btn="{{ topic }}"
-          aria-pressed="{{ 'true' if is_selected else 'false' }}"
-          class="topic-btn rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition {% if is_selected %}border-blue-500 bg-blue-500/10 text-blue-600 dark:border-blue-400 dark:bg-blue-500/15 dark:text-blue-300{% else %}border-zinc-200/90 text-zinc-500 hover:border-zinc-300 hover:text-zinc-900 dark:border-zinc-800 dark:text-zinc-400 dark:hover:border-zinc-700 dark:hover:text-zinc-200{% endif %}"
-        >
-          {{ topic }}
-        </button>
-      {% endfor %}
-      <button
-        id="clear-topics-btn"
-        type="button"
-        class="{% if not current_selected_topics %}hidden {% endif %}ml-1 text-[11px] text-zinc-400 transition hover:text-zinc-700 dark:hover:text-zinc-200"
-      >
-        Clear
-      </button>
-    {% endif %}
-
-    <span id="feed-count-label" class="ml-1 font-mono text-[11px] text-zinc-400 dark:text-zinc-500"></span>
-    <button
-      id="reset-not-interested-btn"
-      type="button"
-      class="hidden rounded-md px-2 py-0.5 text-[11px] font-medium text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
-    ></button>
+          class="hidden text-[11px] font-medium text-zinc-500 underline decoration-dotted hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200"
+        ></button>
+      </div>
+    </details>
   </div>
 </div>
-
-<!-- 🎯 My Tech Stack Personalization Strip -->
-{% if tab in ['today', 'videos', 'blogs'] %}
-<div class="mb-5 flex flex-wrap items-center gap-1.5" role="group" aria-label="My Tech Stack">
-  <span class="mr-1 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">🎯 My Stack:</span>
-  {% for st in stack_list %}
-    <button
-      type="button"
-      data-stack-btn="{{ st }}"
-      aria-pressed="false"
-      class="stack-btn rounded-full border border-zinc-200/90 bg-white px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-blue-400 dark:hover:text-blue-300"
-    >
-      {{ st }}
-    </button>
-  {% endfor %}
-  <button id="clear-stack-btn" type="button" class="hidden ml-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">Reset stack</button>
-</div>
-{% endif %}
 
 {% if tab == 'today' and (must_know or (brief and brief.try_today)) %}
-<!-- 🔥 Must Know Today + 🧪 Try Something Today -->
-<div class="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
+<!-- 🔥 Must Know Today + 🧪 Try Something Today (auto-hidden when search/stack filter active) -->
+<div id="must-know-section" class="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
   <section aria-labelledby="must-know-heading" class="rounded-xl border border-zinc-200/90 bg-white p-4 dark:border-zinc-800/80 dark:bg-[#111113] lg:col-span-2">
     <div class="mb-3 flex items-center justify-between gap-2">
       <h1 id="must-know-heading" class="text-sm font-bold tracking-tight text-zinc-950 dark:text-white">🔥 Must Know Today</h1>

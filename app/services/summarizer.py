@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import Settings, get_settings
 from app.models import FeedItem
 from app.schemas import BatchSummaryItem
-from app.services.fetcher import detect_breaking_change, extract_stack_tags
+from app.services.fetcher import (
+    classify_impact_label,
+    detect_breaking_change,
+    extract_stack_tags,
+    is_noisy_release,
+)
 from app.services.llm import (
     call_gemini as _call_gemini,
     call_openai_compatible as _call_openai_compatible,
@@ -173,6 +178,10 @@ _INSTALL_CMD_RE = re.compile(
 )
 
 
+_PRERELEASE_RE = re.compile(r"(?:rc\d*|alpha|beta|pre\d*)\b", re.IGNORECASE)
+_COMMIT_TAG_RE = re.compile(r"(?:trunk/|viable/|^[0-9a-f]{7,40}$|^b\d{3,}$)", re.IGNORECASE)
+
+
 def derive_dev_brief(
     title: str,
     description: str = "",
@@ -182,14 +191,20 @@ def derive_dev_brief(
     url: str = "",
     stored: dict | None = None,
 ) -> dict:
-    """Return a structured developer brief dict with why_care, what_changed, how_to_use, is_breaking, install_cmd, stack_tags."""
+    """Return a structured developer brief dict. Never fabricates generic template why_care text."""
     base = dict(stored) if isinstance(stored, dict) else {}
     combined = f"{title} {short_summary or ''} {description or ''}"
     stack_tags = list(base.get("stack_tags") or extract_stack_tags(title, description, source_name))
-    is_breaking = bool(base.get("is_breaking")) or detect_breaking_change(title, description)
+    is_breaking = bool(base.get("is_breaking")) or detect_breaking_change(title, description, source_kind)
+    impact_label = str(base.get("impact_label") or "").strip() or classify_impact_label(
+        title, description, source_kind, is_breaking=is_breaking
+    )
+
+    is_pre = bool(_PRERELEASE_RE.search(title or ""))
+    is_commit_tag = bool(_COMMIT_TAG_RE.search((title or "").strip()))
 
     install_cmd = str(base.get("install_cmd") or "").strip()
-    if not install_cmd:
+    if not install_cmd and not is_commit_tag:
         cmd_match = _INSTALL_CMD_RE.search(combined)
         if cmd_match:
             install_cmd = _WS_RE.sub(" ", cmd_match.group(1)).strip()[:120]
@@ -197,69 +212,54 @@ def derive_dev_brief(
             parsed = urlparse(url)
             parts = [p for p in parsed.path.strip("/").split("/") if p]
             if len(parts) >= 2:
-                repo = f"{parts[0]}/{parts[1]}"
-                if "ollama" in repo.lower():
-                    install_cmd = "brew install ollama"
-                elif "claude-code" in repo.lower():
+                repo = f"{parts[0]}/{parts[1]}".lower()
+                pip_flag = "--pre -U" if is_pre else "-U"
+                if "ollama/ollama" in repo:
+                    install_cmd = "brew upgrade ollama" if not is_pre else ""
+                elif "claude-code" in repo:
                     install_cmd = "npm install -g @anthropic-ai/claude-code"
-                elif "openai/codex" in repo.lower():
+                elif "openai/codex" in repo:
                     install_cmd = "npm install -g @openai/codex"
-                elif "vllm" in repo.lower():
-                    install_cmd = "pip install -U vllm"
-                elif "openai-python" in repo.lower():
-                    install_cmd = "pip install -U openai"
-                elif "anthropic-sdk-python" in repo.lower():
-                    install_cmd = "pip install -U anthropic"
-                elif "transformers" in repo.lower():
-                    install_cmd = "pip install -U transformers"
-                elif "langchain" in repo.lower():
-                    install_cmd = "pip install -U langchain"
-                elif "llama.cpp" in repo.lower():
-                    install_cmd = "brew install llama.cpp"
-                elif "aider" in repo.lower():
-                    install_cmd = "python -m pip install aider-install && aider-install"
-                elif "cline" in repo.lower():
+                elif "vllm-project/vllm" in repo:
+                    install_cmd = f"pip install {pip_flag} vllm"
+                elif "openai/openai-python" in repo:
+                    install_cmd = f"pip install {pip_flag} openai"
+                elif "anthropics/anthropic-sdk-python" in repo:
+                    install_cmd = f"pip install {pip_flag} anthropic"
+                elif "googleapis/python-genai" in repo:
+                    install_cmd = f"pip install {pip_flag} google-genai"
+                elif "huggingface/transformers" in repo:
+                    install_cmd = f"pip install {pip_flag} transformers"
+                elif "langchain-ai/langgraph" in repo:
+                    install_cmd = f"pip install {pip_flag} langgraph"
+                elif "ggml-org/llama.cpp" in repo:
+                    install_cmd = "brew upgrade llama.cpp" if not is_pre else ""
+                elif "aider-ai/aider" in repo:
+                    install_cmd = "python -m pip install -U aider-install && aider-install"
+                elif "cline/cline" in repo:
                     install_cmd = "code --install-extension saoudrizwan.claude-dev"
-                else:
-                    install_cmd = f"git clone https://github.com/{repo}.git"
+                elif "google-gemini/gemini-cli" in repo:
+                    install_cmd = "npm install -g @google/gemini-cli"
+                elif source_kind == "github_trending" and "pytorch/pytorch" not in repo:
+                    install_cmd = f"git clone https://github.com/{parts[0]}/{parts[1]}.git"
 
     what_changed = str(base.get("what_changed") or "").strip()
     if not what_changed:
-        what_changed = _fallback_short_summary(short_summary or description or title)
+        what_changed = _fallback_short_summary(short_summary or description or "")
 
+    # Only keep genuine item-specific why_care (never generic source-type boilerplate)
     why_care = str(base.get("why_care") or "").strip()
-    if not why_care:
-        if is_breaking:
-            why_care = f"Breaking or deprecation alert from {source_name or 'upstream'}—check your dependency pins and migration notes before upgrading."
-        elif source_kind == "github_release":
-            why_care = f"New release in {source_name or 'this SDK/runtime'}—review changelog for new APIs, fixes, or performance wins before upgrading."
-        elif source_kind == "github_trending":
-            why_care = "Fast-growing open-source AI repo you can clone and test locally to speed up your workflow."
-        elif source_kind == "arxiv":
-            why_care = "New research with architecture or benchmark ideas that often show up in production SDKs and open weights next."
-        elif source_kind == "hacker_news":
-            why_care = "High-signal developer discussion—worth scanning for real-world tradeoffs, gotchas, and production feedback."
-        elif source_kind == "youtube":
-            why_care = f"Practical walkthrough from {source_name or 'an AI creator'} covering how to apply this in code or architecture."
-        else:
-            why_care = f"Direct engineering update from {source_name or 'an AI lab'}—impacts model selection, tooling, or API design."
 
     how_to_use = str(base.get("how_to_use") or "").strip()
-    if not how_to_use:
-        if install_cmd:
-            how_to_use = f"Try it locally: `{install_cmd}`"
-        elif source_kind == "github_release":
-            how_to_use = "Pin the new version in a feature branch and run your test suite."
-        elif source_kind == "arxiv":
-            how_to_use = "Check the abstract and linked GitHub implementation before adopting."
-        else:
-            how_to_use = "Open the source link or click Summarize for the 10-point technical breakdown."
+    if not how_to_use and install_cmd:
+        how_to_use = f"Run `{install_cmd}`"
 
     return {
         "why_care": why_care[:220],
         "what_changed": what_changed[:220],
         "how_to_use": how_to_use[:200],
         "is_breaking": is_breaking,
+        "impact_label": impact_label,
         "install_cmd": install_cmd,
         "stack_tags": stack_tags,
     }

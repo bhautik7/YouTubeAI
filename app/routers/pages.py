@@ -23,11 +23,12 @@ from app.services.fetcher import (
     INTEREST_TOPICS,
     TECH_STACK_OPTIONS,
     is_ai_relevant,
+    is_noisy_release,
     is_youtube_short,
     topic_relevance_score,
 )
 from app.services.model_catalog import MODEL_CATALOG
-from app.services.ranking import deduplicate_feed_items
+from app.services.ranking import deduplicate_feed_items, group_repo_releases
 from app.services.rss import render_rss_feed
 
 router = APIRouter()
@@ -47,11 +48,47 @@ def _is_coding_tool_item(item: FeedItemOut) -> bool:
     return any(kw in hay for kw in _CODING_TOOL_KEYWORDS)
 
 
+_IMPACT_PRIORITY: dict[str, int] = {
+    "BREAKING": 4,
+    "SECURITY": 3,
+    "NEW MODEL": 2,
+    "PRICE / API": 1,
+}
+
+
+def _select_must_know(items: list[FeedItemOut], limit: int = 5) -> list[FeedItemOut]:
+    """Select up to 5 items: max 1 per source, no noisy build tags, ranked by impact then order."""
+    eligible = [
+        it for it in items
+        if not is_noisy_release(it.title, it.source_kind)
+    ]
+    indexed = list(enumerate(eligible))
+    indexed.sort(
+        key=lambda pair: (
+            _IMPACT_PRIORITY.get(pair[1].dev_brief.impact_label if pair[1].dev_brief else "", 0),
+            -pair[0],
+        ),
+        reverse=True,
+    )
+    selected: list[FeedItemOut] = []
+    seen_sources: set[str] = set()
+    for _, item in indexed:
+        src_key = (item.source_name or "").strip().lower()
+        if src_key and src_key in seen_sources:
+            continue
+        if src_key:
+            seen_sources.add(src_key)
+        selected.append(item)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard_page(
     request: Request,
     tab: str = Query(default="today", pattern="^(today|coding|repos|breaking|videos|blogs|saved)$"),
-    days: int = Query(default=7, ge=1, le=30),
+    days: int = Query(default=7, ge=1, le=90),
     q: str = Query(default=""),
     topics: str = Query(default=""),
     hide_seen: bool = Query(default=False),
@@ -67,10 +104,11 @@ def dashboard_page(
         t.strip() for t in topics.split(",") if t.strip() in INTEREST_TOPICS
     ]
 
+    ranked_days = max(days, 30) if tab == "breaking" else (max(days, 14) if days == 7 else days)
     ranked_models = query_ranked_items(
         db,
         item_type="video" if tab == "videos" else ("blog" if tab == "blogs" else None),
-        days=max(days, 14) if days == 7 else days,
+        days=ranked_days,
         tag=tag or None,
         q=q.strip() or None,
         limit=100,
@@ -161,19 +199,26 @@ def dashboard_page(
         # Auto-expand window if current window is sparse so homepage is never empty
         if len(in_window) < 6 and len(ranked_models) > len(in_window):
             in_window = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = deduplicate_feed_items(in_window)[:36]
+        today_items = group_repo_releases(deduplicate_feed_items(in_window))[:36]
     elif tab == "coding":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = deduplicate_feed_items([it for it in all_ranked if _is_coding_tool_item(it)])[:36]
+        today_items = group_repo_releases(
+            deduplicate_feed_items([it for it in all_ranked if _is_coding_tool_item(it)])
+        )[:36]
     elif tab == "repos":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = deduplicate_feed_items(
-            [it for it in all_ranked if it.source_kind in ("github_trending", "github_release")]
+        today_items = group_repo_releases(
+            deduplicate_feed_items(
+                [it for it in all_ranked if it.source_kind in ("github_trending", "github_release")]
+            )
         )[:36]
     elif tab == "breaking":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
         today_items = deduplicate_feed_items(
-            [it for it in all_ranked if it.dev_brief and it.dev_brief.is_breaking]
+            [
+                it for it in all_ranked
+                if it.dev_brief and (it.dev_brief.is_breaking or it.dev_brief.impact_label == "SECURITY")
+            ]
         )[:36]
     elif tab == "saved":
         saved_query = (
@@ -228,9 +273,14 @@ def dashboard_page(
     ranked_items = [r.model_dump(mode="json") for r in ranked_models]
     brief = get_stored_daily_brief(db)
 
-    must_know = today_items[:5] if today_items else [
-        FeedItemOut.model_validate(r.model_dump()) for r in ranked_models[:5]
-    ]
+    must_know = (
+        []
+        if q.strip()
+        else _select_must_know(
+            today_items if today_items else [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models],
+            limit=5,
+        )
+    )
 
     return templates.TemplateResponse(
         request=request,

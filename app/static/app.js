@@ -823,6 +823,13 @@
         clearStackBtn.classList.toggle("hidden", selectedStacks.length === 0);
       }
 
+      // Sync Must Know Today visibility with active search / stack / since-last-visit filters
+      const mustKnowSection = document.getElementById("must-know-section");
+      if (mustKnowSection) {
+        const hideHero = selectedStacks.length > 0 || Boolean(queryLower) || sinceLastVisitOnly;
+        mustKnowSection.classList.toggle("hidden", hideHero);
+      }
+
       const scored = [];
       for (const item of items) {
         const id = Number(item.id);
@@ -843,7 +850,10 @@
           ? item.dev_brief.stack_tags.map((s) => String(s).toLowerCase())
           : [];
 
-        if (activeTab === "breaking" && !(item.dev_brief && item.dev_brief.is_breaking)) {
+        if (
+          activeTab === "breaking" &&
+          !(item.dev_brief && (item.dev_brief.is_breaking || item.dev_brief.impact_label === "SECURITY"))
+        ) {
           continue;
         }
         if (activeTab === "repos" && !["github_trending", "github_release"].includes(item.source_kind || "")) {
@@ -1193,9 +1203,18 @@
       const top = el("div", "mb-1.5 flex items-center justify-between gap-2");
       const topLeft = el("div", "flex min-w-0 items-center gap-2");
       topLeft.appendChild(el("span", "truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400", item.source_name || "Source"));
-      if (item.dev_brief && item.dev_brief.is_breaking) {
+      const impLabel = item.dev_brief && item.dev_brief.impact_label ? item.dev_brief.impact_label : "";
+      if (impLabel) {
+        const impClass =
+          impLabel === "BREAKING"
+            ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+            : impLabel === "SECURITY"
+              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+              : impLabel === "NEW MODEL"
+                ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                : "bg-blue-500/15 text-blue-700 dark:text-blue-300";
         topLeft.appendChild(
-          el("span", "shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300", "⚠️ Breaking")
+          el("span", `shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${impClass}`, impLabel)
         );
       }
       if (clusterCount >= 2) {
@@ -1235,49 +1254,23 @@
       h3.appendChild(titleLink);
       card.appendChild(h3);
 
-      if (blurb) {
-        card.appendChild(el("p", "mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400", blurb));
+      const effectLine = (item.dev_brief && item.dev_brief.why_care) || blurb;
+      if (effectLine) {
+        card.appendChild(el("p", "mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400", effectLine));
       }
 
-      if (item.dev_brief && item.dev_brief.why_care) {
-        const whyBox = el(
-          "div",
-          "mt-2.5 rounded-lg border border-blue-500/20 bg-blue-500/[0.04] px-2.5 py-2 text-[11px] leading-snug text-zinc-700 dark:border-blue-400/20 dark:bg-blue-500/[0.07] dark:text-zinc-300"
-        );
-        whyBox.appendChild(el("span", "font-semibold text-blue-700 dark:text-blue-300", "Why you should care: "));
-        whyBox.appendChild(document.createTextNode(item.dev_brief.why_care));
-        card.appendChild(whyBox);
-      }
-
-      if (item.dev_brief && (item.dev_brief.what_changed || item.dev_brief.how_to_use || item.dev_brief.install_cmd)) {
-        const details = el("details", "mt-2 text-[11px] text-zinc-600 dark:text-zinc-400");
-        details.appendChild(
-          el("summary", "cursor-pointer font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200", "⚡ What changed & how to use it")
-        );
-        const body = el("div", "mt-1.5 space-y-1.5 rounded-lg bg-zinc-50 p-2.5 dark:bg-zinc-900/70");
-        if (item.dev_brief.what_changed) {
-          const p = el("p");
-          p.appendChild(el("span", "font-semibold text-zinc-800 dark:text-zinc-200", "Changed: "));
-          p.appendChild(document.createTextNode(item.dev_brief.what_changed));
-          body.appendChild(p);
-        }
-        if (item.dev_brief.how_to_use) {
-          const p = el("p");
-          p.appendChild(el("span", "font-semibold text-zinc-800 dark:text-zinc-200", "How to use: "));
-          p.appendChild(document.createTextNode(item.dev_brief.how_to_use));
-          body.appendChild(p);
-        }
-        if (item.dev_brief.install_cmd) {
-          const cmdWrap = el("div", "flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white px-2 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950");
-          cmdWrap.appendChild(el("code", "truncate text-zinc-800 dark:text-zinc-200", item.dev_brief.install_cmd));
-          const copyBtn = el("button", "copy-cmd-btn shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400", "Copy");
-          copyBtn.type = "button";
-          copyBtn.setAttribute("data-copy-cmd", item.dev_brief.install_cmd);
-          cmdWrap.appendChild(copyBtn);
-          body.appendChild(cmdWrap);
-        }
-        details.appendChild(body);
-        card.appendChild(details);
+      if (
+        ["github_trending", "github_release"].includes(item.source_kind || "") &&
+        item.dev_brief &&
+        item.dev_brief.install_cmd
+      ) {
+        const cmdWrap = el("div", "mt-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950");
+        cmdWrap.appendChild(el("code", "truncate text-zinc-800 dark:text-zinc-200", item.dev_brief.install_cmd));
+        const copyBtn = el("button", "copy-cmd-btn shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-300", "Copy");
+        copyBtn.type = "button";
+        copyBtn.setAttribute("data-copy-cmd", item.dev_brief.install_cmd);
+        cmdWrap.appendChild(copyBtn);
+        card.appendChild(cmdWrap);
       }
 
       card.appendChild(createSummaryBox(item, false));

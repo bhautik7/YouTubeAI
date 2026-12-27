@@ -47,6 +47,7 @@ class DevBriefOut(BaseModel):
     what_changed: str = ""
     how_to_use: str = ""
     is_breaking: bool = False
+    impact_label: str = ""
     install_cmd: str = ""
     stack_tags: list[str] = Field(default_factory=list)
 

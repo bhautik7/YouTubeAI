@@ -103,9 +103,9 @@
         </a>
       </nav>
 
-      <!-- Right Controls: Search, Today's Brief, Sources, RSS, Sync, Theme Toggle -->
-      <div class="flex items-center gap-2">
-        <form method="get" action="/" class="relative hidden md:block">
+      <!-- Right Controls: Search, Models, Brief, Overflow Menu, Theme Toggle (fits cleanly at 1000px) -->
+      <div class="flex shrink-0 items-center gap-1.5">
+        <form method="get" action="/" class="relative hidden lg:block">
           <input type="hidden" name="tab" value="{{ tab }}" />
           <label for="global-search" class="sr-only">Search</label>
           <input
@@ -114,13 +114,13 @@
             name="q"
             value="{{ q|default('') }}"
             placeholder="Search..."
-            class="w-44 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 transition focus:w-56 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-100 dark:placeholder-zinc-500"
+            class="w-36 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs text-zinc-900 placeholder-zinc-400 transition focus:w-48 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-100 dark:placeholder-zinc-500 xl:w-44"
           />
         </form>
 
         <a
           href="/models"
-          class="hidden rounded-lg px-2.5 py-1.5 text-xs font-medium md:inline-block {% if request.url.path == '/models' %}bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white{% endif %}"
+          class="hidden rounded-lg px-2 py-1.5 text-xs font-medium lg:inline-block {% if request.url.path == '/models' %}bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white{% endif %}"
         >
           Models
         </a>
@@ -131,22 +131,22 @@
           title="Open Today's structured AI Brief"
           class="hidden rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-blue-400 dark:hover:text-blue-400 sm:inline-flex"
         >
-          Today's Brief
+          Brief
         </button>
 
         <a
           href="/sources"
-          class="rounded-lg px-2.5 py-1.5 text-xs font-medium {% if request.url.path == '/sources' %}bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white{% endif %}"
+          class="hidden rounded-lg px-2 py-1.5 text-xs font-medium xl:inline-block {% if request.url.path == '/sources' %}bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white{% endif %}"
         >
           Sources
         </a>
 
-        <!-- Subtle RSS Link -->
+        <!-- Subtle RSS Link (xl+ only; also in overflow menu) -->
         <a
           href="/feed.xml"
           title="Subscribe via RSS (/feed.xml)"
           aria-label="RSS Feed"
-          class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 transition hover:border-amber-500/50 hover:text-amber-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-amber-400/50 dark:hover:text-amber-400"
+          class="hidden h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-500 transition hover:border-amber-500/50 hover:text-amber-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-amber-400/50 dark:hover:text-amber-400 xl:inline-flex"
         >
           <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 11a9 9 0 0 1 9 9" />
