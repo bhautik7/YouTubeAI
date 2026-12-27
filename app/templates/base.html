@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{% block title %}YouTubeAI{% endblock %}</title>
-  <link rel="alternate" type="application/rss+xml" title="YouTubeAI RSS Feed" href="/feed.xml" />
+  <title>{% block title %}DevAI Hub — Daily AI Updates for Software Developers{% endblock %}</title>
+  {% block head_extra %}{% endblock %}
+  <link rel="alternate" type="application/rss+xml" title="DevAI Hub RSS Feed" href="/feed.xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -117,6 +118,13 @@
           />
         </form>
 
+        <a
+          href="/models"
+          class="hidden rounded-lg px-2.5 py-1.5 text-xs font-medium md:inline-block {% if request.url.path == '/models' %}bg-zinc-200/80 text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-400 dark:hover:bg-zinc-900 dark:hover:text-white{% endif %}"
+        >
+          Models
+        </a>
+
         <button
           id="daily-brief-btn"
           type="button"
@@ -159,6 +167,8 @@
             </svg>
           </summary>
           <div class="absolute right-0 mt-2 w-48 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+            <a href="/models" class="block rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800">🤖 Model Tracker</a>
+            <a href="/brief/latest" class="block rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800">📰 Brief Archive</a>
             <a href="/sources" class="block rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800">Manage Sources</a>
             <a href="/feed.xml" class="block rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800">RSS Feed (/feed.xml)</a>
             <div class="my-1 border-t border-zinc-200 dark:border-zinc-800"></div>
