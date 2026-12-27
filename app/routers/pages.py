@@ -275,7 +275,23 @@ def dashboard_page(
     ranked_items = [r.model_dump(mode="json") for r in ranked_models]
     brief = get_stored_daily_brief(db)
 
-    must_know = (
+    # Enrich Must Know Today with real LLM-written why_it_matters from the stored Daily Brief
+    brief_why_by_id: dict[int, str] = {}
+    brief_why_by_url: dict[str, str] = {}
+    if brief:
+        brief_entries: list[BriefItemOut] = list(brief.trending or [])
+        for sec_items in (brief.sections or {}).values():
+            brief_entries.extend(sec_items or [])
+        for be in brief_entries:
+            reason = (be.why_it_matters or "").strip()
+            if not reason:
+                continue
+            if be.item_id is not None:
+                brief_why_by_id[be.item_id] = reason
+            if be.url:
+                brief_why_by_url[be.url.strip()] = reason
+
+    raw_must_know = (
         []
         if q.strip()
         else _select_must_know(
@@ -283,6 +299,14 @@ def dashboard_page(
             limit=5,
         )
     )
+    must_know: list[FeedItemOut] = []
+    for mk in raw_must_know:
+        brief_reason = brief_why_by_id.get(mk.id) or brief_why_by_url.get((mk.url or "").strip())
+        if brief_reason and mk.dev_brief is not None and not mk.dev_brief.why_care:
+            mk = mk.model_copy(
+                update={"dev_brief": mk.dev_brief.model_copy(update={"why_care": brief_reason})}
+            )
+        must_know.append(mk)
 
     return templates.TemplateResponse(
         request=request,

@@ -427,11 +427,17 @@ def _enforce_max_kind_share(
     return result
 
 
+_GITHUB_REPO_URL_RE = re.compile(
+    r"^https://github\.com/[\w.-]+/[\w.-]+(/releases/.*)?/?$",
+    re.IGNORECASE,
+)
+
+
 def _build_try_today(
     trending: list[BriefItemOut],
     sections: dict[str, list[BriefItemOut]],
 ) -> TryTodayOut | None:
-    """Pick one practical AI tool or repo with a real install command or GitHub repo. Return None if none qualify."""
+    """Pick one practical AI tool or repo with a real install command or GitHub repo URL. Return None if none qualify."""
     pool: list[BriefItemOut] = []
     for sec in ("Agents", "Engineering", "Systems", "Models", "Research"):
         pool.extend(sections.get(sec) or [])
@@ -450,7 +456,7 @@ def _build_try_today(
             url=candidate.url,
         )
         has_cmd = bool(dev.get("install_cmd"))
-        has_repo = "github.com/" in (candidate.url or "").lower() or candidate.source_kind in ("github_release", "github_trending")
+        has_repo = bool(_GITHUB_REPO_URL_RE.match((candidate.url or "").strip()))
         if has_cmd or has_repo:
             return TryTodayOut(
                 title=candidate.title,

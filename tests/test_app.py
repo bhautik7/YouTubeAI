@@ -854,4 +854,12 @@ def test_review_fixes_noise_filtering_must_know_tagging_and_branding(client, see
 
     # 7. Strict My Stack matching & hardware fluff filtering
     assert "Python" not in extract_stack_tags("Nvidia expands chip capacity for 2027", "TSMC wafer supply")
+    assert "Python" not in extract_stack_tags("Endings and Beginnings", "I once wrote a Python script years ago", "Personal Blog")
     assert is_company_or_hardware_fluff("Nvidia expands chip capacity for 2027") is True
+
+    # 8. NEW MODEL does not fire on training frameworks or vertical product launches
+    assert classify_impact_label("microsoft/agent-lightning: RL training framework", "Supports GPT-5") != "NEW MODEL"
+    assert classify_impact_label("ChatGPT for Financial Services", "Enterprise workflow product") != "NEW MODEL"
+
+    # 9. Opus 5.6 pricing & context verified
+    assert "$4.00" in models_html.text and "$20.00" in models_html.text and "1M" in models_html.text

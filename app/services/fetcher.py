@@ -66,7 +66,11 @@ _SECURITY_RE = re.compile(
     re.IGNORECASE,
 )
 _NEW_MODEL_RE = re.compile(
-    r"\b(introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(gpt|claude|opus|sonnet|gemini|llama|deepseek|qwen|mistral|grok|o3|o4|gemma)\b|\b(gpt-[56](?:\.\d+)?|claude\s+(?:opus|sonnet|haiku)\s+\d|gemini\s+\d|llama\s+4|deepseek-[rv]\d|qwen\s*3)\b",
+    r"\b(?:introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(?:gpt[-\s]?\d|claude\s+(?:opus|sonnet|haiku)|opus\s+\d|sonnet\s+\d|gemini\s+\d|llama\s+\d|deepseek[-\s]?[rv]\d|qwen\s*\d|mistral\s+\w+|grok\s+\d|o3|o4|gemma\s+\d)\b",
+    re.IGNORECASE,
+)
+_NON_MODEL_LAUNCH_RE = re.compile(
+    r"\b(for\s+financial\s+services|for\s+enterprise|for\s+government|framework|library|sdk|trainer|training\s+framework|agent-lightning|office|plugin|extension|partnership|deal|pricing\s+plan)\b",
     re.IGNORECASE,
 )
 _PRICE_API_RE = re.compile(
@@ -112,11 +116,22 @@ def extract_hn_comments(*texts: str | None) -> int | None:
 
 
 def is_company_or_hardware_fluff(title: str, description: str = "") -> bool:
-    """Return True for business/office/chip-capacity stories that are not actionable for most developers."""
+    """Return True for business/office/chip-capacity/investment stories not actionable for most developers."""
     t = title or ""
     if _COMPANY_NEWS_RE.search(t):
         return True
-    if re.search(r"\b(chip\s+capacity|wafer|fab\s+capacity|supply\s+chain|quarterly\s+earnings)\b", f"{t} {description}", re.IGNORECASE):
+    combined = f"{t} {description}"
+    if re.search(
+        r"\b(chip\s+capacity|wafer|fab\s+capacity|supply\s+chain|quarterly\s+earnings|export\s+controls?|billion\s+deal|data\s+center\s+(?:buildout|power|capacity)|foundry|tsmc\s+capacity)\b",
+        combined,
+        re.IGNORECASE,
+    ):
+        return True
+    if re.search(r"\bnvidia\b", t, re.IGNORECASE) and re.search(
+        r"\b(capacity|supply|chips?|orders?|demand|stock|shares|revenue|billion|tsmc|foundry|export|china)\b",
+        combined,
+        re.IGNORECASE,
+    ):
         return True
     return False
 
@@ -131,8 +146,9 @@ def is_noisy_release(title: str, source_kind: str = "") -> bool:
     return bool(_NOISY_RELEASE_RE.search(t))
 
 
-def extract_stack_tags(title: str, description: str = "", source_name: str = "") -> list[str]:
-    haystack = f"{title} {description} {source_name}"
+def extract_stack_tags(title: str, description: str = "", source_name: str = "", tags: str = "") -> list[str]:
+    """Match tech stack strictly against title, tags, and source/repo name (never full body prose)."""
+    haystack = f"{title} {tags} {source_name}"
     matched: list[str] = []
     for stack, pattern in _STACK_REGEXES.items():
         if pattern.search(haystack):
@@ -156,12 +172,14 @@ def classify_impact_label(
     is_breaking: bool = False,
 ) -> str:
     """Classify an item into a single crisp impact badge: BREAKING, SECURITY, NEW MODEL, PRICE / API, or ''."""
-    combined = f"{title} {description}"
-    if is_breaking or detect_breaking_change(title, description, source_kind):
+    t = title or ""
+    combined = f"{t} {description}"
+    if is_breaking or detect_breaking_change(t, description, source_kind):
         return "BREAKING"
-    is_model_launch = bool(
-        _NEW_MODEL_RE.search(title or "")
-        or (_NEW_MODEL_RE.search(combined) and not _COMPANY_NEWS_RE.search(title or ""))
+    is_model_launch = (
+        bool(_NEW_MODEL_RE.search(t))
+        and not bool(_COMPANY_NEWS_RE.search(t))
+        and not bool(_NON_MODEL_LAUNCH_RE.search(t))
     )
     if _SECURITY_RE.search(combined) and not is_model_launch:
         return "SECURITY"

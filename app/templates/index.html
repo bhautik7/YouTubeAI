@@ -602,7 +602,7 @@
   >
     <p id="feed-empty-text" class="text-sm text-zinc-600 dark:text-zinc-400">
       {% if tab == 'breaking' %}
-        No breaking changes or SDK deprecations detected in this window—your dependencies look calm!
+        No breaking changes in the last {% if current_days == 1 %}24 hours{% else %}{{ current_days }} days{% endif %}.
       {% elif tab == 'coding' %}
         No AI coding tool updates in this window yet. Try switching to 7d.
       {% elif tab == 'repos' %}

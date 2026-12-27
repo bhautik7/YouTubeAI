@@ -1359,6 +1359,9 @@
           if (feedEmptyText) {
             if (activeTab === "saved") {
               feedEmptyText.textContent = "No saved items yet. Click the bookmark icon on any card or row to save it locally.";
+            } else if (activeTab === "breaking") {
+              const winLabel = currentDays === 1 ? "24 hours" : `${currentDays} days`;
+              feedEmptyText.textContent = `No breaking changes in the last ${winLabel}.`;
             } else {
               feedEmptyText.textContent = "No items match your current filters. Try expanding the time window or resetting hidden items.";
             }
