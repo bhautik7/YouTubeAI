@@ -34,10 +34,22 @@ TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
+_CODING_TOOL_KEYWORDS: tuple[str, ...] = (
+    "cursor", "claude code", "codex", "copilot", "aider", "cline", "windsurf", "gemini cli", "continue.dev", "roo code",
+)
+
+
+def _is_coding_tool_item(item: FeedItemOut) -> bool:
+    if (item.source_category or "").lower() == "ai coding tools":
+        return True
+    hay = f"{item.title} {item.source_name} {item.short_summary or ''}".lower()
+    return any(kw in hay for kw in _CODING_TOOL_KEYWORDS)
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard_page(
     request: Request,
-    tab: str = Query(default="today", pattern="^(today|videos|blogs|saved)$"),
+    tab: str = Query(default="today", pattern="^(today|coding|repos|breaking|videos|blogs|saved)$"),
     days: int = Query(default=7, ge=1, le=30),
     q: str = Query(default=""),
     topics: str = Query(default=""),
@@ -149,6 +161,19 @@ def dashboard_page(
         if len(in_window) < 6 and len(ranked_models) > len(in_window):
             in_window = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
         today_items = deduplicate_feed_items(in_window)[:36]
+    elif tab == "coding":
+        all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
+        today_items = deduplicate_feed_items([it for it in all_ranked if _is_coding_tool_item(it)])[:36]
+    elif tab == "repos":
+        all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
+        today_items = deduplicate_feed_items(
+            [it for it in all_ranked if it.source_kind in ("github_trending", "github_release")]
+        )[:36]
+    elif tab == "breaking":
+        all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
+        today_items = deduplicate_feed_items(
+            [it for it in all_ranked if it.dev_brief and it.dev_brief.is_breaking]
+        )[:36]
     elif tab == "saved":
         saved_query = (
             db.query(FeedItem)

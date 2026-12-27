@@ -251,6 +251,62 @@ AI_BLOG_FEEDS: list[dict] = [
         "site_url": "https://github.com/pytorch/pytorch/releases",
         "category": "Systems & Infra",
     },
+    {
+        "rank": 26,
+        "name": "anthropics/claude-code",
+        "source_kind": "github_release",
+        "feed_url": "https://github.com/anthropics/claude-code/releases.atom",
+        "site_url": "https://github.com/anthropics/claude-code/releases",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 27,
+        "name": "openai/codex",
+        "source_kind": "github_release",
+        "feed_url": "https://github.com/openai/codex/releases.atom",
+        "site_url": "https://github.com/openai/codex/releases",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 28,
+        "name": "GitHub Copilot Changelog",
+        "source_kind": "blog",
+        "feed_url": "https://github.blog/changelog/label/copilot/feed/",
+        "site_url": "https://github.blog/changelog/label/copilot/",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 29,
+        "name": "Aider-AI/aider",
+        "source_kind": "github_release",
+        "feed_url": "https://github.com/Aider-AI/aider/releases.atom",
+        "site_url": "https://github.com/Aider-AI/aider/releases",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 30,
+        "name": "cline/cline",
+        "source_kind": "github_release",
+        "feed_url": "https://github.com/cline/cline/releases.atom",
+        "site_url": "https://github.com/cline/cline/releases",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 31,
+        "name": "google-gemini/gemini-cli",
+        "source_kind": "github_release",
+        "feed_url": "https://github.com/google-gemini/gemini-cli/releases.atom",
+        "site_url": "https://github.com/google-gemini/gemini-cli/releases",
+        "category": "AI Coding Tools",
+    },
+    {
+        "rank": 32,
+        "name": "googleapis/python-genai",
+        "source_kind": "github_release",
+        "feed_url": "https://github.com/googleapis/python-genai/releases.atom",
+        "site_url": "https://github.com/googleapis/python-genai/releases",
+        "category": "AI Engineering",
+    },
 ]
 
 
@@ -268,6 +324,12 @@ def seed_default_sources(db: Session) -> int:
         legacy_hn.feed_url = NEW_HN_FEED_URL
         legacy_hn.source_kind = "hacker_news"
         existing_by_url[NEW_HN_FEED_URL] = legacy_hn
+        updated += 1
+
+    # Deactivate legacy 404 PyTorch YouTube channel if present in an older DB
+    dead_pytorch_url = YOUTUBE_RSS_TEMPLATE.format(channel_id="UCWXI5cpTREfOGCMqucksknQ")
+    if dead_pytorch_url in existing_by_url and existing_by_url[dead_pytorch_url].is_active:
+        existing_by_url[dead_pytorch_url].is_active = False
         updated += 1
 
     for ch in TOP_20_AI_YOUTUBE_CHANNELS:
