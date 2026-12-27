@@ -1068,6 +1068,24 @@
       );
       left.appendChild(sourceSpan);
 
+      const compactTime = el(
+        "time",
+        "relative-time shrink-0 font-mono text-xs text-zinc-600 dark:text-zinc-300",
+        formatShortDate(item.published_at)
+      );
+      if (item.published_at) compactTime.setAttribute("datetime", item.published_at);
+      left.appendChild(compactTime);
+
+      if (item.hn_points) {
+        left.appendChild(
+          el(
+            "span",
+            "shrink-0 rounded-full bg-orange-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-orange-700 dark:text-orange-300",
+            `▲ ${item.hn_points}`
+          )
+        );
+      }
+
       if (clusterCount >= 2) {
         const clusterBadge = el(
           "span",
@@ -1084,13 +1102,15 @@
         left.appendChild(clusterBadge);
       }
 
-      const summarySpan = el(
-        "span",
-        "min-w-0 flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400",
-        blurb || "—"
-      );
-      if (blurb) summarySpan.title = blurb;
-      left.appendChild(summarySpan);
+      if (blurb) {
+        const summarySpan = el(
+          "span",
+          "min-w-0 flex-1 truncate text-xs text-zinc-600 dark:text-zinc-300",
+          blurb
+        );
+        summarySpan.title = blurb;
+        left.appendChild(summarySpan);
+      }
 
       if (primaryTag) {
         left.appendChild(
@@ -1328,7 +1348,7 @@
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         topRow.appendChild(a);
-        topRow.appendChild(el("span", "font-mono text-[10px] text-zinc-400 dark:text-zinc-500", `· ${mk.source_name || ""}`));
+        topRow.appendChild(el("span", "font-mono text-xs text-zinc-600 dark:text-zinc-300", `· ${mk.source_name || ""}`));
         body.appendChild(topRow);
         const line = (mk.dev_brief && mk.dev_brief.why_care) || mk.short_summary || mk.description || "";
         if (line) {

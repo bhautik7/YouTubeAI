@@ -85,6 +85,17 @@
         z-index: 40;
       }
     }
+    @media (max-width: 640px) {
+      .filters-menu {
+        position: fixed !important;
+        left: 16px !important;
+        right: 16px !important;
+        top: 8.5rem !important;
+        width: auto !important;
+        max-width: none !important;
+        z-index: 40;
+      }
+    }
   </style>
 </head>
 <body class="min-h-screen bg-[#FAFAFA] text-zinc-900 antialiased transition-colors duration-200 dark:bg-[#0A0A0B] dark:text-zinc-100">
@@ -232,14 +243,22 @@
     <!-- Mobile Tabs, Brief & Expandable Full-Width Search -->
     <div class="flex items-center justify-between gap-2 border-t border-zinc-200/80 px-4 py-2 dark:border-zinc-800/80 sm:hidden">
       <div class="relative min-w-0 flex-1">
-        <div class="no-scrollbar flex overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 pr-6 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
-          <a href="/?tab=today" data-tab-link="today" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'today' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Today</a>
-          <a href="/?tab=coding" data-tab-link="coding" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'coding' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Tools</a>
-          <a href="/?tab=repos" data-tab-link="repos" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'repos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Repos</a>
-          <a href="/?tab=breaking" data-tab-link="breaking" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'breaking' %}bg-white text-rose-600 dark:bg-zinc-800 dark:text-rose-400{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Breaking</a>
-          <a href="/?tab=saved" data-tab-link="saved" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-600 dark:text-zinc-300{% endif %}">Saved</a>
+        <div id="mobile-tabs-scroll" class="no-scrollbar flex overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100/80 p-0.5 pr-8 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
+          <a href="/?tab=today" data-tab-link="today" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'today' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-700 dark:text-zinc-300{% endif %}">Today</a>
+          <a href="/?tab=coding" data-tab-link="coding" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'coding' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-700 dark:text-zinc-300{% endif %}">Tools</a>
+          <a href="/?tab=repos" data-tab-link="repos" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'repos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-700 dark:text-zinc-300{% endif %}">Repos</a>
+          <a href="/?tab=breaking" data-tab-link="breaking" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'breaking' %}bg-white text-rose-600 dark:bg-zinc-800 dark:text-rose-400{% else %}text-zinc-700 dark:text-zinc-300{% endif %}">Breaking</a>
+          <a href="/?tab=videos" data-tab-link="videos" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'videos' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-700 dark:text-zinc-300{% endif %}">Videos</a>
+          <a href="/?tab=saved" data-tab-link="saved" class="shrink-0 rounded-md px-2.5 py-1 {% if request.url.path == '/' and tab == 'saved' %}bg-white text-zinc-950 dark:bg-zinc-800 dark:text-white{% else %}text-zinc-700 dark:text-zinc-300{% endif %}">Saved</a>
         </div>
-        <div aria-hidden="true" class="pointer-events-none absolute inset-y-0 right-0 w-6 rounded-r-lg bg-gradient-to-l from-zinc-100 to-transparent dark:from-zinc-900"></div>
+        <button
+          type="button"
+          onclick="document.getElementById('mobile-tabs-scroll').scrollBy({left: 120, behavior: 'smooth'})"
+          aria-label="Scroll tabs right"
+          class="absolute inset-y-0 right-0 flex w-7 items-center justify-end rounded-r-lg bg-gradient-to-l from-zinc-200 via-zinc-100/95 to-transparent pr-1 text-xs font-bold text-zinc-700 dark:from-zinc-800 dark:via-zinc-900/95 dark:text-zinc-200"
+        >
+          &rsaquo;
+        </button>
       </div>
       <button
         id="mobile-daily-brief-btn"
