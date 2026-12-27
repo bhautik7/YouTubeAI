@@ -770,3 +770,22 @@ def test_phase2_coding_tools_repos_and_breaking_changes(client, seeded_pg_sessio
     assert api_breaking.status_code == 200
     ids = [it["external_id"] for it in api_breaking.json()]
     assert "phase2-breaking-1" in ids
+
+
+def test_phase3_model_tracker_and_brief_permalink(client):
+    models_page = client.get("/models")
+    assert models_page.status_code == 200
+    assert "AI Model Tracker" in models_page.text
+    assert "gemini-3.5-flash-lite" in models_page.text
+
+    models_api = client.get("/api/models")
+    assert models_api.status_code == 200
+    assert len(models_api.json()) >= 8
+
+    brief_page = client.get("/brief/latest")
+    assert brief_page.status_code == 200
+    assert "Copy for Slack" in brief_page.text
+    assert 'property="og:title"' in brief_page.text
+
+    bad_date = client.get("/brief/not-a-date")
+    assert bad_date.status_code == 400

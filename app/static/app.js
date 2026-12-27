@@ -1487,6 +1487,18 @@
     }
 
     document.addEventListener("click", async (e) => {
+      const starterBtn = e.target.closest(".ask-starter-btn");
+      if (starterBtn) {
+        const promptText = starterBtn.getAttribute("data-ask-starter") || "";
+        const inputEl = document.getElementById("ask-question-input");
+        const formEl = document.getElementById("ask-feed-form");
+        if (inputEl && formEl && promptText) {
+          inputEl.value = promptText;
+          formEl.requestSubmit();
+        }
+        return;
+      }
+
       const copyBtn = e.target.closest(".copy-cmd-btn");
       if (!copyBtn) return;
       const cmd = copyBtn.getAttribute("data-copy-cmd") || "";

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block title %}AI Model Tracker — Pricing, Context & API IDs | DevAI Hub{% endblock %}
+
+{% block content %}
+<section class="space-y-5">
+  <div class="flex flex-wrap items-end justify-between gap-3 border-b border-zinc-200/80 pb-4 dark:border-zinc-800">
+    <div>
+      <h1 class="text-xl font-bold tracking-tight text-zinc-950 dark:text-white">🤖 AI Model Tracker</h1>
+      <p class="mt-1 text-xs text-zinc-600 dark:text-zinc-400">Compare frontier &amp; open-weight models by API ID, context window, pricing per 1M tokens, and developer strengths.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter models">
+      <button type="button" data-model-filter="all" class="model-filter-btn rounded-lg bg-zinc-900 px-3 py-1 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-950">All ({{ models|length }})</button>
+      <button type="button" data-model-filter="open" class="model-filter-btn rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-600 hover:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">Open Weights</button>
+      <button type="button" data-model-filter="coding" class="model-filter-btn rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-600 hover:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">Coding</button>
+      <button type="button" data-model-filter="lowcost" class="model-filter-btn rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-600 hover:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">Low Cost</button>
+    </div>
+  </div>
+
+  <div class="overflow-x-auto rounded-xl border border-zinc-200/90 bg-white dark:border-zinc-800/80 dark:bg-[#111113]">
+    <table class="w-full min-w-[780px] border-collapse text-left text-xs">
+      <thead>
+        <tr class="border-b border-zinc-200/80 bg-zinc-50/80 font-mono text-[10px] uppercase tracking-wider text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
+          <th class="px-4 py-3">Model</th>
+          <th class="px-4 py-3">API Model ID</th>
+          <th class="px-4 py-3">Context</th>
+          <th class="px-4 py-3">Input / 1M</th>
+          <th class="px-4 py-3">Output / 1M</th>
+          <th class="px-4 py-3">Best For</th>
+        </tr>
+      </thead>
+      <tbody id="model-tracker-tbody" class="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
+        {% for m in models %}
+        <tr
+          class="model-row transition hover:bg-zinc-50/80 dark:hover:bg-zinc-900/40"
+          data-open="{{ 'true' if m.open_weights else 'false' }}"
+          data-caps="{{ (m.capabilities|join(','))|lower }}"
+        >
+          <td class="px-4 py-3 align-top">
+            <div class="font-semibold text-zinc-950 dark:text-white">
+              <a href="{{ m.docs_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-blue-600 dark:hover:text-blue-400">{{ m.name }}</a>
+            </div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+              <span>{{ m.provider }}</span>
+              {% if m.open_weights %}
+                <span class="rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-mono font-semibold text-emerald-700 dark:text-emerald-300">Open</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="px-4 py-3 align-top">
+            <div class="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+              <code class="text-zinc-800 dark:text-zinc-200">{{ m.api_id }}</code>
+              <button type="button" data-copy-cmd="{{ m.api_id|e }}" class="copy-cmd-btn rounded px-1 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400">Copy</button>
+            </div>
+          </td>
+          <td class="px-4 py-3 align-top font-mono font-medium text-zinc-800 dark:text-zinc-200">{{ m.context_window }}</td>
+          <td class="px-4 py-3 align-top font-mono text-zinc-700 dark:text-zinc-300">{{ m.input_per_1m }}</td>
+          <td class="px-4 py-3 align-top font-mono text-zinc-700 dark:text-zinc-300">{{ m.output_per_1m }}</td>
+          <td class="px-4 py-3 align-top text-zinc-600 dark:text-zinc-400">
+            <p>{{ m.best_for }}</p>
+            <div class="mt-1.5 flex flex-wrap gap-1">
+              {% for cap in m.capabilities %}
+                <span class="rounded-full border border-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">{{ cap }}</span>
+              {% endfor %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<script>
+  document.querySelectorAll(".model-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-model-filter") || "all";
+      document.querySelectorAll(".model-filter-btn").forEach((b) => {
+        const active = b === btn;
+        b.className = active
+          ? "model-filter-btn rounded-lg bg-zinc-900 px-3 py-1 text-xs font-medium text-white dark:bg-zinc-100 dark:text-zinc-950"
+          : "model-filter-btn rounded-lg border border-zinc-200 bg-white px-3 py-1 text-xs font-medium text-zinc-600 hover:border-blue-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300";
+      });
+      document.querySelectorAll(".model-row").forEach((row) => {
+        const isOpen = row.getAttribute("data-open") === "true";
+        const caps = row.getAttribute("data-caps") || "";
+        let show = true;
+        if (mode === "open") show = isOpen;
+        else if (mode === "coding") show = caps.includes("coding");
+        else if (mode === "lowcost") show = caps.includes("low cost");
+        row.classList.toggle("hidden", !show);
+      });
+    });
+  });
+</script>
+{% endblock %}

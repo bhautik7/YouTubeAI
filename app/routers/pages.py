@@ -1,24 +1,24 @@
 """HTML dashboard, source manager, and outbound RSS 2.0 feed routes."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import FeedItem, RankedFeedCache, Source
+from app.models import DailyBrief, FeedItem, RankedFeedCache, Source
 from app.routers.deps import (
     cluster_size_map,
     compute_stats,
     query_ranked_items,
     serialize_item,
 )
-from app.schemas import FeedItemOut
-from app.services.brief import get_stored_daily_brief
+from app.schemas import BriefItemOut, DailyBriefResponse, FeedItemOut, TryTodayOut
+from app.services.brief import BRIEF_SECTIONS_ORDER, get_stored_daily_brief
 from app.services.fetcher import (
     INTEREST_TOPICS,
     TECH_STACK_OPTIONS,
@@ -26,6 +26,7 @@ from app.services.fetcher import (
     is_youtube_short,
     topic_relevance_score,
 )
+from app.services.model_catalog import MODEL_CATALOG
 from app.services.ranking import deduplicate_feed_items
 from app.services.rss import render_rss_feed
 
@@ -250,6 +251,94 @@ def dashboard_page(
             "tech_stack_options": TECH_STACK_OPTIONS,
             "selected_topics": selected_topics,
             "page_loaded_at": now.isoformat(),
+        },
+    )
+
+
+def _format_slack_brief(brief: DailyBriefResponse, app_url: str) -> str:
+    lines = [f"*Daily AI Developer Brief ({brief.brief_date or 'Today'})*"]
+    picked: list[BriefItemOut] = list(brief.trending[:3])
+    for sec in BRIEF_SECTIONS_ORDER:
+        for entry in brief.sections.get(sec) or []:
+            if len(picked) >= 5:
+                break
+            if all(p.url != entry.url for p in picked):
+                picked.append(entry)
+    for idx, item in enumerate(picked[:5], start=1):
+        lines.append(f"{idx}. *{item.title}* ({item.source_name}) — {item.why_it_matters} {item.url}")
+    if brief.try_today:
+        cmd_part = f" (`{brief.try_today.command}`)" if brief.try_today.command else ""
+        lines.append(f"\n🧪 *Try today:* {brief.try_today.title}{cmd_part} — {brief.try_today.url}")
+    if app_url:
+        lines.append(f"\nFull brief: {app_url}")
+    return "\n".join(lines)
+
+
+@router.get("/models", response_class=HTMLResponse)
+def models_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="models.html",
+        context={"models": MODEL_CATALOG},
+    )
+
+
+@router.get("/brief/{brief_date_str}", response_class=HTMLResponse)
+def brief_permalink_page(
+    request: Request,
+    brief_date_str: str,
+    db: Session = Depends(get_db),
+):
+    """Permanent Google-indexable Daily Brief archive page with OpenGraph metadata."""
+    recent_rows = (
+        db.query(DailyBrief.brief_date)
+        .order_by(DailyBrief.brief_date.desc())
+        .limit(14)
+        .all()
+    )
+    recent_dates = [r[0] for r in recent_rows]
+
+    if brief_date_str == "latest":
+        brief = get_stored_daily_brief(db)
+    else:
+        try:
+            target_date = date.fromisoformat(brief_date_str)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="brief_date must be YYYY-MM-DD or 'latest'")
+        row = db.query(DailyBrief).filter(DailyBrief.brief_date == target_date).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="No Daily Brief stored for that date")
+        raw_json = row.sections_json or {}
+        trending = [BriefItemOut.model_validate(it) for it in (raw_json.get("trending") or [])]
+        raw_sections = raw_json.get("sections") or {}
+        sections = {
+            sec: [BriefItemOut.model_validate(it) for it in (raw_sections.get(sec) or [])]
+            for sec in BRIEF_SECTIONS_ORDER
+        }
+        raw_try = raw_json.get("try_today")
+        brief = DailyBriefResponse(
+            brief=row.brief_markdown,
+            provider=row.provider,
+            item_count=row.item_count,
+            window_label=row.window_label,
+            brief_date=row.brief_date,
+            trending=trending,
+            sections=sections,
+            source_distribution=row.source_distribution or {},
+            try_today=TryTodayOut.model_validate(raw_try) if isinstance(raw_try, dict) else None,
+            cached=True,
+        )
+
+    base_url = str(request.base_url).rstrip("/")
+    brief_url = f"{base_url}/brief/{brief.brief_date.isoformat()}" if brief.brief_date else f"{base_url}/brief/latest"
+    slack_markdown = _format_slack_brief(brief, brief_url)
+    return templates.TemplateResponse(
+        request=request,
+        name="brief_page.html",
+        context={
+            "brief": brief,
+            "recent_dates": recent_dates,
+            "slack_markdown": slack_markdown,
         },
     )
 

@@ -28,6 +28,7 @@ from app.schemas import (
     SummaryResponse,
 )
 from app.services.brief import get_stored_daily_brief
+from app.services.model_catalog import MODEL_CATALOG
 from app.services.ranking import deduplicate_feed_items
 from app.services.rag import answer_feed_question
 from app.services.rate_limit import check_and_increment_rate_limit, extract_client_ip
@@ -39,6 +40,12 @@ router = APIRouter()
 @router.get("/health")
 def health_check():
     return {"status": "ok", "service": "youtubeai"}
+
+
+@router.get("/api/models")
+def list_models():
+    """Return curated AI model comparison catalog."""
+    return MODEL_CATALOG
 
 
 @router.get("/api/stats", response_model=DashboardStats)
