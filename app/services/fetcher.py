@@ -1,6 +1,7 @@
 import asyncio
 import calendar
 import html
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -448,6 +449,39 @@ def parse_feed_xml(
     return items
 
 
+def parse_hn_api(json_text: str, source: Source) -> list[dict]:
+    """Parse a Hacker News search API response (hn.algolia.com) into the same shape as parse_feed_xml."""
+    items: list[dict] = []
+    for hit in json.loads(json_text)["hits"]:
+        title = clean_html_text(hit.get("title"), max_len=480)
+        if not title:
+            continue
+        # Same link, ID and text layout as the hnrss.org feed, so stories stored earlier are updated, not duplicated
+        comments_url = f"https://news.ycombinator.com/item?id={hit['objectID']}"
+        url = hit.get("url") or comments_url  # Ask HN posts have no external link
+        points, comments = hit.get("points") or 0, hit.get("num_comments") or 0
+        story_text = clean_html_text(hit.get("story_text"), max_len=700)
+        description = (
+            f"{story_text} Article URL: {url} Comments URL: {comments_url} Points: {points} # Comments: {comments}"
+        ).strip()
+        items.append(
+            {
+                "external_id": f"blog:{comments_url}",
+                "item_type": "blog",
+                "title": title,
+                "url": url,
+                "thumbnail_url": None,
+                "author": clean_html_text(hit.get("author") or source.name, max_len=190),
+                "description": description,
+                "tags": detect_tags(title, story_text, source.category),
+                "published_at": datetime.fromtimestamp(hit["created_at_i"], timezone.utc),
+                "has_pubdate": True,
+                "hn_points": points,
+            }
+        )
+    return items
+
+
 async def _fetch_single_source(
     client: httpx.AsyncClient,
     semaphore: asyncio.Semaphore,
@@ -457,10 +491,11 @@ async def _fetch_single_source(
         try:
             resp = await client.get(source.feed_url, follow_redirects=True)
             resp.raise_for_status()
-            parsed_items = parse_feed_xml(resp.text, source)
+            parse = parse_hn_api if "hn.algolia.com/api/" in source.feed_url else parse_feed_xml
+            parsed_items = parse(resp.text, source)
             return source, parsed_items, None
         except Exception as exc:
-            return source, None, f"{source.name}: {exc}"
+            return source, None, f"{source.name}: {str(exc) or type(exc).__name__}"
 
 
 async def sync_feed_items(

@@ -7,11 +7,16 @@ from app.models import Source
 YOUTUBE_RSS_TEMPLATE = "https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
 YOUTUBE_CHANNEL_TEMPLATE = "https://www.youtube.com/channel/{channel_id}"
 
-LEGACY_HN_FEED_URL = (
-    "https://hnrss.org/newest?q=AI+OR+LLM+OR+OpenAI+OR+Claude+OR+Gemini+OR+DeepSeek&points=50"
+# Earlier hnrss.org feeds. That third-party service often returned 502, so HN now uses the official API.
+LEGACY_HN_FEED_URLS = (
+    "https://hnrss.org/newest?q=AI+OR+LLM+OR+OpenAI+OR+Claude+OR+Gemini+OR+DeepSeek+OR+Anthropic+OR+Agent&points=100",
+    "https://hnrss.org/newest?q=AI+OR+LLM+OR+OpenAI+OR+Claude+OR+Gemini+OR+DeepSeek&points=50",
 )
-NEW_HN_FEED_URL = (
-    "https://hnrss.org/newest?q=AI+OR+LLM+OR+OpenAI+OR+Claude+OR+Gemini+OR+DeepSeek+OR+Anthropic+OR+Agent&points=100"
+# "optionalWords" makes the search match any of the words; without it a story needs all of them.
+_HN_WORDS = "AI+LLM+OpenAI+Claude+Gemini+DeepSeek+Anthropic+Agent"
+HN_FEED_URL = (
+    "https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points%3E%3D100&hitsPerPage=30"
+    f"&restrictSearchableAttributes=title&typoTolerance=false&query={_HN_WORDS}&optionalWords={_HN_WORDS}"
 )
 
 
@@ -24,7 +29,7 @@ def infer_source_kind(feed_url: str, source_type: str = "blog") -> str:
         return "github_release"
     if "arxiv.org" in url:
         return "arxiv"
-    if "hnrss.org" in url:
+    if "hnrss.org" in url or "hn.algolia.com" in url:
         return "hacker_news"
     return "blog"
 
@@ -96,7 +101,7 @@ AI_BLOG_FEEDS: list[dict] = [
         "rank": 9,
         "name": "Hacker News (AI)",
         "source_kind": "hacker_news",
-        "feed_url": NEW_HN_FEED_URL,
+        "feed_url": HN_FEED_URL,
         "site_url": "https://news.ycombinator.com/",
         "category": "AI Engineering",
     },
@@ -197,13 +202,14 @@ def seed_default_sources(db: Session) -> int:
     added = 0
     updated = 0
 
-    # Migrate legacy Hacker News (points=50) URL in place to points=100 without duplicating
-    if LEGACY_HN_FEED_URL in existing_by_url and NEW_HN_FEED_URL not in existing_by_url:
-        legacy_hn = existing_by_url.pop(LEGACY_HN_FEED_URL)
-        legacy_hn.feed_url = NEW_HN_FEED_URL
-        legacy_hn.source_kind = "hacker_news"
-        existing_by_url[NEW_HN_FEED_URL] = legacy_hn
-        updated += 1
+    # Move an older Hacker News source to the current URL in place, so it keeps its stories
+    for legacy_url in LEGACY_HN_FEED_URLS:
+        if legacy_url in existing_by_url and HN_FEED_URL not in existing_by_url:
+            legacy_hn = existing_by_url.pop(legacy_url)
+            legacy_hn.feed_url = HN_FEED_URL
+            legacy_hn.source_kind = "hacker_news"
+            existing_by_url[HN_FEED_URL] = legacy_hn
+            updated += 1
 
     curated_rank = {YOUTUBE_RSS_TEMPLATE.format(channel_id=ch["channel_id"]): ch["rank"] for ch in AI_YOUTUBE_CHANNELS}
     curated_rank.update({blog["feed_url"]: blog["rank"] for blog in AI_BLOG_FEEDS})
