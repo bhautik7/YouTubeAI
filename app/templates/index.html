@@ -471,7 +471,7 @@
         {% set mk_url = (mk.url or '')|string|trim %}
         {% set safe_mk_url = mk_url if (mk_url.lower().startswith(('http://', 'https://')) or (mk_url.startswith('/') and not mk_url.startswith('//'))) else '#' %}
         {% set mk_line = (mk.dev_brief.why_care if (mk.dev_brief and mk.dev_brief.why_care) else (mk.short_summary or mk.description or '')) %}
-        <li class="flex items-start gap-2.5 rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5 transition hover:border-zinc-200 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:hover:border-zinc-700">
+        <li data-item-id="{{ mk.id }}" class="flex items-start gap-2.5 rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5 transition hover:border-zinc-200 dark:border-zinc-800/70 dark:bg-zinc-900/40 dark:hover:border-zinc-700">
           <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-500/10 font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400">{{ loop.index }}</span>
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -561,7 +561,7 @@
 <!-- Feed Root -->
 <section
   id="feed-root"
-  aria-label="{% if tab == 'today' %}Today for Developers{% elif tab == 'videos' %}Videos{% elif tab == 'blogs' %}AI Wire{% else %}Saved items{% endif %}"
+  aria-label="{% if tab == 'today' %}Today for Developers{% elif tab == 'coding' %}AI Coding Tools{% elif tab == 'repos' %}Trending Repos & Releases{% elif tab == 'breaking' %}Breaking Changes{% elif tab == 'videos' %}Videos{% elif tab == 'blogs' %}AI Wire{% else %}Saved items{% endif %}"
   data-active-tab="{{ tab }}"
   data-days="{{ current_days }}"
   data-q="{{ current_q|e }}"
@@ -594,6 +594,16 @@
         {{ blog_card(post) }}
       {% endfor %}
     {% endif %}
+  </div>
+
+  <div id="load-more-wrap" class="mt-4 hidden text-center">
+    <button
+      id="load-more-btn"
+      type="button"
+      class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-4 py-2 text-xs font-medium text-zinc-700 transition hover:border-blue-500 hover:text-blue-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-blue-400 dark:hover:text-blue-300"
+    >
+      Show more
+    </button>
   </div>
 
   <div

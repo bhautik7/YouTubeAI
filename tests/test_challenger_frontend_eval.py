@@ -429,7 +429,7 @@ def test_frontend_personalization_ranking_compact_and_xss():
   assert.strictEqual(env4.localStorage.getItem("youtubeai-view-mode"), "compact");
   const row = env4.feedList.querySelector("article.compact-row");
   assert(row && row.className.includes("flex items-center"));
-  assert(row.textContent.includes("RowTitle") && row.textContent.includes("OpenAI") && row.textContent.includes("Line1 Line2") && row.textContent.includes("Models"));
+  assert(row.textContent.includes("RowTitle") && row.textContent.includes("OpenAI") && row.textContent.includes("3 src") && !row.textContent.includes("Line1"));
 
   // 5. XSS payloads in app.js DOM rendering & citations
   const env5 = createDomEnv({

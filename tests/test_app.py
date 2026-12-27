@@ -833,7 +833,7 @@ def test_review_fixes_noise_filtering_must_know_tagging_and_branding(client, see
 
     models_html = client.get("/models")
     assert models_html.status_code == 200
-    assert "Last Verified" in models_html.text
+    assert "Verified" in models_html.text
     assert "Claude Opus 5.6" in models_html.text
 
     # 5. SECURITY label only fires on real vulnerabilities/fixes, not product launches

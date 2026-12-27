@@ -78,7 +78,7 @@ _PRICE_API_RE = re.compile(
     re.IGNORECASE,
 )
 _NOISY_RELEASE_RE = re.compile(
-    r"(?:^|\b)(?:trunk/|viable/|nightly|canary|snapshot|dev\d+|b\d{3,}\b|(?:[-._]|^)(?:alpha|beta|rc\d*|pre)\b|v?\d+\.\d+\.\d+(?:[-.]?(?:rc|alpha|beta|dev)\d*))",
+    r"(?:^|\b)(?:trunk/|viable/|nightly|canary|snapshot|dev\d+|(?:[-._]|^)(?:alpha|beta|rc\d*|pre)\b|v?\d+\.\d+\.\d+(?:[-.]?(?:rc|alpha|beta|dev)\d*))|(?:^|\s)b\d{4,}\b",
     re.IGNORECASE,
 )
 _MAJOR_SEMVER_RE = re.compile(r"\bv?([1-9]\d*)\.0\.0\b")
@@ -173,8 +173,9 @@ def classify_impact_label(
 ) -> str:
     """Classify an item into a single crisp impact badge: BREAKING, SECURITY, NEW MODEL, PRICE / API, or ''."""
     t = title or ""
-    combined = f"{t} {description}"
-    if is_breaking or detect_breaking_change(t, description, source_kind):
+    body_for_checks = description if source_kind == "github_release" else ""
+    combined = f"{t} {body_for_checks}".strip()
+    if is_breaking or detect_breaking_change(t, body_for_checks, source_kind):
         return "BREAKING"
     is_model_launch = (
         bool(_NEW_MODEL_RE.search(t))
@@ -185,7 +186,7 @@ def classify_impact_label(
         return "SECURITY"
     if is_model_launch:
         return "NEW MODEL"
-    if _PRICE_API_RE.search(combined):
+    if _PRICE_API_RE.search(t):
         return "PRICE / API"
     return ""
 
@@ -289,6 +290,7 @@ def detect_trending_sources(items: list[FeedItem]) -> dict[int, int]:
 
 
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_WP_FOOTER_RE = re.compile(r"\s*The post\s+.*?\s+appeared first on\s+.*$", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
 
 
@@ -297,6 +299,7 @@ def clean_html_text(raw: str | None, max_len: int = 800) -> str:
         return ""
     text = _TAG_STRIP_RE.sub(" ", raw)
     text = html.unescape(text)
+    text = _WP_FOOTER_RE.sub("", text)
     text = _WS_RE.sub(" ", text).strip()
     if len(text) > max_len:
         return text[: max_len - 1].rstrip() + "…"

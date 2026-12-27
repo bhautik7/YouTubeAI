@@ -57,6 +57,40 @@ _IMPACT_PRIORITY: dict[str, int] = {
 }
 
 
+def _curate_today_items(
+    items: list[FeedItemOut],
+    *,
+    max_per_source: int = 2,
+    exclude_arxiv: bool = True,
+    limit: int = 45,
+) -> list[FeedItemOut]:
+    """Curate default Today feed: boost high-impact items, hide raw arXiv firehose, cap per source."""
+    filtered = [
+        it for it in items
+        if not (exclude_arxiv and it.source_kind == "arxiv")
+    ]
+    indexed = list(enumerate(filtered))
+    indexed.sort(
+        key=lambda pair: (
+            _IMPACT_PRIORITY.get(pair[1].dev_brief.impact_label if pair[1].dev_brief else "", 0),
+            -pair[0],
+        ),
+        reverse=True,
+    )
+    selected: list[FeedItemOut] = []
+    source_counts: dict[str, int] = {}
+    for _, item in indexed:
+        src_key = (item.source_name or "").strip().lower()
+        if src_key and source_counts.get(src_key, 0) >= max_per_source:
+            continue
+        if src_key:
+            source_counts[src_key] = source_counts.get(src_key, 0) + 1
+        selected.append(item)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
 def _select_must_know(items: list[FeedItemOut], limit: int = 5) -> list[FeedItemOut]:
     """Select up to 5 developer-actionable items: max 1 per source, no build tags or chip/office fluff."""
     eligible = [
@@ -201,7 +235,16 @@ def dashboard_page(
         # Auto-expand window if current window is sparse so homepage is never empty
         if len(in_window) < 6 and len(ranked_models) > len(in_window):
             in_window = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = group_repo_releases(deduplicate_feed_items(in_window))[:36]
+        deduped = group_repo_releases(deduplicate_feed_items(in_window))
+        if q.strip() or tag.strip() or "Research" in selected_topics:
+            today_items = deduped[:45]
+        else:
+            today_items = _curate_today_items(
+                deduped,
+                max_per_source=2,
+                exclude_arxiv=True,
+                limit=45,
+            )
     elif tab == "coding":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
         today_items = group_repo_releases(
@@ -307,6 +350,11 @@ def dashboard_page(
                 update={"dev_brief": mk.dev_brief.model_copy(update={"why_care": brief_reason})}
             )
         must_know.append(mk)
+
+    # Avoid duplicating Must Know Today items at the top of the Today feed right below it
+    if tab == "today" and must_know:
+        mk_ids = {mk.id for mk in must_know}
+        today_items = [it for it in today_items if it.id not in mk_ids]
 
     return templates.TemplateResponse(
         request=request,

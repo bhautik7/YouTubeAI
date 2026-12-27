@@ -308,8 +308,8 @@ def _fallback_short_summary(content: str) -> str:
     return f"{truncated}..."
 
 
-def _parse_batch_summary_response(raw_text: str, allowed_ids: set[int]) -> dict[int, str]:
-    """Strip markdown fences, parse JSON, and validate each item individually with Pydantic."""
+def _parse_batch_summary_entries(raw_text: str, allowed_ids: set[int]) -> dict[int, BatchSummaryItem]:
+    """Strip markdown fences, parse JSON, and validate each item preserving all dev_brief fields."""
     cleaned = _strip_markdown_fences(raw_text)
     parsed = None
     try:
@@ -332,20 +332,29 @@ def _parse_batch_summary_response(raw_text: str, allowed_ids: set[int]) -> dict[
     if not isinstance(parsed, list):
         return {}
 
-    valid: dict[int, str] = {}
+    valid: dict[int, BatchSummaryItem] = {}
     for entry in parsed:
         if not isinstance(entry, dict):
             continue
         candidate = dict(entry)
-        if isinstance(candidate.get("short_summary"), str):
-            candidate["short_summary"] = _WS_RE.sub(" ", candidate["short_summary"]).strip()
+        for field in ("short_summary", "why_care", "what_changed", "how_to_use"):
+            if isinstance(candidate.get(field), str):
+                candidate[field] = _WS_RE.sub(" ", candidate[field]).strip()
         try:
             validated = BatchSummaryItem.model_validate(candidate)
         except ValidationError:
             continue
         if validated.id in allowed_ids:
-            valid[validated.id] = validated.short_summary
+            valid[validated.id] = validated
     return valid
+
+
+def _parse_batch_summary_response(raw_text: str, allowed_ids: set[int]) -> dict[int, str]:
+    """Backward-compatible wrapper returning id -> short_summary."""
+    return {
+        item_id: entry.short_summary
+        for item_id, entry in _parse_batch_summary_entries(raw_text, allowed_ids).items()
+    }
 
 
 async def _request_batch_summaries(
