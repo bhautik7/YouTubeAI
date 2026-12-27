@@ -39,7 +39,7 @@ def test_health_and_default_seeding(client):
     assert blog_resp.status_code == 200
     kinds = {src["source_kind"] for src in blog_resp.json()}
     assert kinds == {"blog", "github_release", "hacker_news", "github_trending"}
-    assert len(yt_resp.json()) + len(blog_resp.json()) == 14
+    assert len(yt_resp.json()) + len(blog_resp.json()) == 27
 
 
 def test_seeding_pauses_old_defaults_once_and_keeps_later_choices(client, seeded_pg_session):
@@ -65,6 +65,17 @@ def test_seeding_pauses_old_defaults_once_and_keeps_later_choices(client, seeded
     db.commit()
     seed_default_sources(db)
     assert old.is_active is True
+
+
+def test_seeding_resumes_sources_that_become_defaults_but_keeps_user_pauses(seeded_pg_session):
+    db = seeded_pg_session
+    retired, paused = db.query(Source).filter(Source.name.in_(["Latent Space", "Fireship"])).order_by(Source.name.desc()).all()
+    retired.is_active, retired.rank = False, 100  # paused by the earlier trim
+    paused.is_active = False  # paused by the user
+    db.commit()
+
+    seed_default_sources(db)
+    assert (retired.is_active, paused.is_active) == (True, False)
 
 
 def test_parse_youtube_atom_feed():
