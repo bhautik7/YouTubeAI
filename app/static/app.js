@@ -96,14 +96,18 @@
       if (Number.isNaN(date.getTime())) return;
       const diffSec = Math.round((date.getTime() - Date.now()) / 1000);
       const absSec = Math.abs(diffSec);
+      const isShort = timeEl.getAttribute("data-time-style") === "short";
       if (absSec < 60) {
-        timeEl.textContent = "just now";
+        timeEl.textContent = isShort ? "now" : "just now";
       } else if (absSec < 3600) {
-        timeEl.textContent = rtf.format(Math.round(diffSec / 60), "minute");
+        const mins = Math.max(1, Math.round(absSec / 60));
+        timeEl.textContent = isShort ? `${mins}m` : rtf.format(Math.round(diffSec / 60), "minute");
       } else if (absSec < 86400) {
-        timeEl.textContent = rtf.format(Math.round(diffSec / 3600), "hour");
+        const hrs = Math.max(1, Math.round(absSec / 3600));
+        timeEl.textContent = isShort ? `${hrs}h` : rtf.format(Math.round(diffSec / 3600), "hour");
       } else {
-        timeEl.textContent = rtf.format(Math.round(diffSec / 86400), "day");
+        const days = Math.max(1, Math.round(absSec / 86400));
+        timeEl.textContent = isShort ? `${days}d` : rtf.format(Math.round(diffSec / 86400), "day");
       }
       timeEl.title = date.toLocaleString();
     });
@@ -131,7 +135,8 @@
 
   function readViewMode() {
     const val = localStorage.getItem(STORAGE_KEYS.viewMode);
-    return val === "compact" ? "compact" : "cards";
+    if (val === "compact" || val === "cards") return val;
+    return typeof window !== "undefined" && Number(window.innerWidth) >= 1024 ? "compact" : "cards";
   }
 
   function writeViewMode(mode) {
@@ -239,8 +244,8 @@
   searchInputs.forEach((input) => {
     input.addEventListener("search", () => {
       if (input.value.trim() === "" && activeQuery !== "") {
-        const tab = urlParams.get("tab") || "videos";
-        window.location.href = tab === "videos" ? "/" : `/?tab=${encodeURIComponent(tab)}`;
+        const tab = urlParams.get("tab") || "today";
+        window.location.href = tab === "today" ? "/" : `/?tab=${encodeURIComponent(tab)}`;
       }
     });
   });
@@ -249,7 +254,7 @@
     tabLink.addEventListener("click", (e) => {
       const desktopSearch = document.getElementById("global-search");
       const currentVal = desktopSearch ? desktopSearch.value.trim() : "";
-      const targetTab = tabLink.getAttribute("data-tab-link") || "videos";
+      const targetTab = tabLink.getAttribute("data-tab-link") || "today";
       if (currentVal) {
         e.preventDefault();
         window.location.href = `/?tab=${encodeURIComponent(targetTab)}&q=${encodeURIComponent(currentVal)}`;
@@ -622,13 +627,16 @@
   const feedCountLabel = document.getElementById("feed-count-label");
   const resetNotInterestedBtn = document.getElementById("reset-not-interested-btn");
 
-  // Preserve any pre-rendered AI summaries across dynamic re-renders
+  // Keep loaded AI summaries across dynamic re-renders
   const cachedSummaries = new Map();
-  document.querySelectorAll('[id^="summary-text-"]').forEach((node) => {
-    const id = Number(node.id.replace("summary-text-", ""));
-    const txt = node.textContent.trim();
-    if (id && txt) cachedSummaries.set(id, txt);
-  });
+
+  function parseDevBrief(raw) {
+    try {
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
 
   function parseSsrFeedItems() {
     if (!feedList) return [];
@@ -647,13 +655,11 @@
         thumbnail_url: card.getAttribute("data-thumbnail-url") || null,
         short_summary: card.getAttribute("data-short-summary") || "",
         description: card.getAttribute("data-short-summary") || "",
-        ai_summary: cachedSummaries.get(id) || null,
+        dev_brief: parseDevBrief(card.getAttribute("data-dev-brief")),
         tags: tagsRaw ? tagsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
         cluster_size: Number(card.getAttribute("data-cluster-size") || 1),
         trending_sources: Number(card.getAttribute("data-cluster-size") || 0),
         published_at: card.getAttribute("data-published-at") || new Date().toISOString(),
-        is_bookmarked: card.querySelector(".bookmark-btn")?.getAttribute("data-bookmarked") === "true",
-        is_seen: card.querySelector(".seen-btn")?.getAttribute("data-seen") === "true",
       });
     });
     return items;
@@ -670,6 +676,11 @@
       const activeTab = feedRoot.getAttribute("data-active-tab") || "today";
     const STACK_STORAGE_KEY = "youtubeai_tech_stack";
     const LAST_VISIT_STORAGE_KEY = "youtubeai_last_visit";
+    const DEFAULT_PAGE_SIZE = 10;
+    const MUST_KNOW_ITEMS = 3;
+    const PREVIOUS_VISIT_STORAGE_KEY = "youtubeai_previous_visit";
+    const VISIT_GAP_MS = 30 * 60 * 1000;
+    let visibleLimit = DEFAULT_PAGE_SIZE;
     let sinceLastVisitOnly = false;
 
     function readSelectedStacks() {
@@ -691,11 +702,16 @@
       }
     }
 
+    // Tabs are full page loads, so a visit only ends after 30 idle minutes.
+    // Until then keep comparing against the visit before this one.
     const previousVisitMs = (() => {
       try {
-        const raw = localStorage.getItem(LAST_VISIT_STORAGE_KEY);
-        const ts = raw ? Number(raw) : 0;
-        return Number.isFinite(ts) && ts > 0 ? ts : 0;
+        const readMs = (key) => Math.max(0, Number(localStorage.getItem(key)) || 0);
+        const lastSeenMs = readMs(LAST_VISIT_STORAGE_KEY);
+        if (Date.now() - lastSeenMs > VISIT_GAP_MS) {
+          localStorage.setItem(PREVIOUS_VISIT_STORAGE_KEY, String(lastSeenMs));
+        }
+        return readMs(PREVIOUS_VISIT_STORAGE_KEY);
       } catch {
         return 0;
       }
@@ -716,6 +732,9 @@
 
     // Keep localStorage authoritative and pure client-side without touching DB.
     let rawFeedItems = ssrItems;
+    let hydrated = false; // true once the full feed (or its failure) is known
+    let fetchSeq = 0;
+    let loadFailed = false;
 
     function syncControlButtons() {
       const viewMode = readViewMode();
@@ -822,12 +841,36 @@
       if (clearStackBtn) {
         clearStackBtn.classList.toggle("hidden", selectedStacks.length === 0);
       }
+      const stackCount = document.getElementById("active-stack-count");
+      if (stackCount) {
+        stackCount.textContent = String(selectedStacks.length);
+        stackCount.classList.toggle("hidden", selectedStacks.length === 0);
+      }
+
+      // Sync Must Know with active search / since-last-visit (hide on search; filter dynamically on My Stack)
+      const mustKnowSection = document.getElementById("must-know-section");
+      if (mustKnowSection) {
+        const hideHero = Boolean(queryLower) || sinceLastVisitOnly;
+        mustKnowSection.classList.toggle("hidden", hideHero);
+      }
+
+      const isDefaultToday =
+        activeTab === "today" &&
+        !queryLower &&
+        selectedStacks.length === 0 &&
+        !sinceLastVisitOnly &&
+        !interests.includes("research");
 
       const scored = [];
       for (const item of items) {
         const id = Number(item.id);
         if (!id || hiddenIds.has(id)) continue;
         if (activeTab === "saved" && !savedSet.has(String(id))) continue;
+
+        // Keep raw arXiv firehose out of the default Today developer feed
+        if (isDefaultToday && item.source_kind === "arxiv") continue;
+        // Rated off-topic for developers: still in search and the other tabs, not on Today
+        if (isDefaultToday && item.dev_brief?.dev_relevance === 0) continue;
 
         const isSeen = seenSet.has(id);
         if (hideSeen && isSeen && activeTab !== "saved") continue;
@@ -843,7 +886,10 @@
           ? item.dev_brief.stack_tags.map((s) => String(s).toLowerCase())
           : [];
 
-        if (activeTab === "breaking" && !(item.dev_brief && item.dev_brief.is_breaking)) {
+        if (
+          activeTab === "breaking" &&
+          !(item.dev_brief && (item.dev_brief.is_breaking || item.dev_brief.impact_label === "SECURITY"))
+        ) {
           continue;
         }
         if (activeTab === "repos" && !["github_trending", "github_release"].includes(item.source_kind || "")) {
@@ -858,10 +904,7 @@
         }
 
         if (selectedStacks.length > 0 && activeTab !== "saved") {
-          const hay = `${item.title || ""} ${item.short_summary || ""} ${item.source_name || ""} ${tags.join(" ")}`.toLowerCase();
-          const stackHit = selectedStacks.some(
-            (st) => itemStacks.includes(st) || hay.includes(st.split(" ")[0])
-          );
+          const stackHit = selectedStacks.some((st) => itemStacks.includes(st));
           if (!stackHit) continue;
         }
 
@@ -902,6 +945,19 @@
         if (b._score !== a._score) return b._score - a._score;
         return new Date(b.published_at || 0).getTime() - new Date(a.published_at || 0).getTime();
       });
+
+      if (isDefaultToday) {
+        const perSource = new Map();
+        const capped = [];
+        for (const it of scored) {
+          const srcKey = String(it.source_name || "").trim().toLowerCase();
+          const count = perSource.get(srcKey) || 0;
+          if (srcKey && count >= 2) continue;
+          if (srcKey) perSource.set(srcKey, count + 1);
+          capped.push(it);
+        }
+        return capped;
+      }
 
       return scored;
     }
@@ -1029,12 +1085,11 @@
 
     function buildCompactRow(item) {
       const clusterCount = Math.max(Number(item.cluster_size || 1), Number(item.trending_sources || 0));
-      const primaryTag = Array.isArray(item.tags) && item.tags.length > 0 ? item.tags[0] : "";
-      const blurb = (item.short_summary || item.description || "").replace(/\s+/g, " ").trim();
+      const impLabel = item.dev_brief && item.dev_brief.impact_label ? item.dev_brief.impact_label : "";
 
       const row = el(
         "article",
-        `feed-card compact-row flex items-center justify-between gap-3 px-3.5 py-2.5 transition hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 ${
+        `feed-card compact-row flex items-center justify-between gap-3 px-4 py-2.5 transition hover:bg-zinc-50/80 dark:hover:bg-zinc-900/50 ${
           item._seen ? "opacity-55" : ""
         }`
       );
@@ -1042,23 +1097,56 @@
 
       const left = el("div", "flex min-w-0 flex-1 items-center gap-2.5");
 
+      if (impLabel) {
+        const impClass =
+          impLabel === "BREAKING"
+            ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+            : impLabel === "SECURITY"
+              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+              : impLabel === "NEW MODEL"
+                ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                : "bg-blue-500/15 text-blue-700 dark:text-blue-300";
+        left.appendChild(
+          el("span", `shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${impClass}`, impLabel)
+        );
+      }
+
+      const displayTitle = item.title || "Untitled";
       const titleLink = el(
         "a",
-        "card-link min-w-0 max-w-[36%] shrink-0 truncate text-[13px] font-semibold text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400",
-        item.title || "Untitled"
+        "card-link block truncate text-sm font-medium text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400",
+        displayTitle
       );
       titleLink.href = safeHttpUrl(item.url);
       titleLink.target = "_blank";
       titleLink.rel = "noopener noreferrer";
-      titleLink.title = item.title || "";
-      left.appendChild(titleLink);
+      titleLink.title = displayTitle;
+      const titleWrap = el("div", "min-w-0 flex-1");
+      titleWrap.appendChild(titleLink);
+      const reason = item.dev_brief?.why_care || item.short_summary || "";
+      if (reason) {
+        titleWrap.appendChild(el("p", "mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400", reason));
+      }
+      left.appendChild(titleWrap);
 
-      const sourceSpan = el(
-        "span",
-        "shrink-0 max-w-[130px] truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400",
-        item.source_name || "Source"
+      const meta = el("div", "hidden shrink-0 items-center gap-2 sm:flex");
+      meta.appendChild(
+        el(
+          "span",
+          "max-w-[140px] truncate text-xs font-medium text-zinc-600 dark:text-zinc-300",
+          item.source_name || "Source"
+        )
       );
-      left.appendChild(sourceSpan);
+
+      if (item.hn_points) {
+        meta.appendChild(
+          el(
+            "span",
+            "shrink-0 rounded-full bg-orange-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-orange-700 dark:text-orange-300",
+            `▲ ${item.hn_points}`
+          )
+        );
+      }
 
       if (clusterCount >= 2) {
         const clusterBadge = el(
@@ -1068,31 +1156,24 @@
               ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
               : "bg-zinc-500/10 text-zinc-600 dark:text-zinc-300"
           }`,
-          `${clusterCount} sources`
+          `${clusterCount} src`
         );
         if (Array.isArray(item.cluster_source_names) && item.cluster_source_names.length > 0) {
           clusterBadge.title = item.cluster_source_names.join(", ");
         }
-        left.appendChild(clusterBadge);
+        meta.appendChild(clusterBadge);
       }
 
-      const summarySpan = el(
-        "span",
-        "min-w-0 flex-1 truncate text-xs text-zinc-500 dark:text-zinc-400",
-        blurb || "—"
+      const compactTime = el(
+        "time",
+        "relative-time shrink-0 whitespace-nowrap text-right font-mono text-xs text-zinc-600 dark:text-zinc-300",
+        formatShortDate(item.published_at)
       );
-      if (blurb) summarySpan.title = blurb;
-      left.appendChild(summarySpan);
+      compactTime.setAttribute("data-time-style", "short");
+      if (item.published_at) compactTime.setAttribute("datetime", item.published_at);
+      meta.appendChild(compactTime);
 
-      if (primaryTag) {
-        left.appendChild(
-          el(
-            "span",
-            "hidden shrink-0 rounded-full border border-zinc-200 px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:border-zinc-800 dark:text-zinc-400 sm:inline-block",
-            primaryTag
-          )
-        );
-      }
+      left.appendChild(meta);
 
       row.appendChild(left);
       row.appendChild(createActionButtons(item, true));
@@ -1184,18 +1265,37 @@
       // Blog / Wire Card
       const card = el(
         "article",
-        `feed-card flex flex-col rounded-xl border border-zinc-200/90 bg-white p-4 transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 ${
+        `feed-card flex h-full flex-col rounded-xl border border-zinc-200/90 bg-white p-4 transition duration-200 hover:border-zinc-300 dark:border-zinc-800/80 dark:bg-[#111113] dark:hover:border-zinc-700 ${
           item._seen ? "opacity-55" : ""
         }`
       );
       card.setAttribute("data-item-card", String(item.id));
 
       const top = el("div", "mb-1.5 flex items-center justify-between gap-2");
-      const topLeft = el("div", "flex min-w-0 items-center gap-2");
-      topLeft.appendChild(el("span", "truncate text-[11px] font-medium text-zinc-500 dark:text-zinc-400", item.source_name || "Source"));
-      if (item.dev_brief && item.dev_brief.is_breaking) {
+      const topLeft = el("div", "flex min-w-0 items-center gap-1.5");
+      topLeft.appendChild(el("span", "truncate text-xs font-medium text-zinc-700 dark:text-zinc-300", item.source_name || "Source"));
+      const impLabel = item.dev_brief && item.dev_brief.impact_label ? item.dev_brief.impact_label : "";
+      if (impLabel) {
+        const impClass =
+          impLabel === "BREAKING"
+            ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+            : impLabel === "SECURITY"
+              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+              : impLabel === "NEW MODEL"
+                ? "bg-violet-500/15 text-violet-700 dark:text-violet-300"
+                : "bg-blue-500/15 text-blue-700 dark:text-blue-300";
         topLeft.appendChild(
-          el("span", "shrink-0 rounded-full bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300", "⚠️ Breaking")
+          el("span", `shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${impClass}`, impLabel)
+        );
+      }
+      if (item.hn_points) {
+        topLeft.appendChild(
+          el("span", "shrink-0 rounded-full bg-orange-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-orange-700 dark:text-orange-300", `▲ ${item.hn_points}`)
+        );
+      }
+      if (item.hn_comments) {
+        topLeft.appendChild(
+          el("span", "shrink-0 rounded-full bg-zinc-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-600 dark:text-zinc-400", `💬 ${item.hn_comments}`)
         );
       }
       if (clusterCount >= 2) {
@@ -1222,12 +1322,12 @@
       }
       top.appendChild(topLeft);
 
-      const timeEl = el("time", "relative-time shrink-0 font-mono text-[11px] text-zinc-400 dark:text-zinc-500", formatShortDate(item.published_at));
+      const timeEl = el("time", "relative-time shrink-0 font-mono text-xs text-zinc-600 dark:text-zinc-300", formatShortDate(item.published_at));
       if (item.published_at) timeEl.setAttribute("datetime", item.published_at);
       top.appendChild(timeEl);
       card.appendChild(top);
 
-      const h3 = el("h3", "text-[14px] font-semibold leading-snug text-zinc-950 dark:text-zinc-100");
+      const h3 = el("h3", "text-[16px] font-semibold leading-snug text-zinc-950 dark:text-zinc-50");
       const titleLink = el("a", "card-link inline-block hover:text-blue-600 dark:hover:text-blue-400", item.title || "Untitled");
       titleLink.href = safeHttpUrl(item.url);
       titleLink.target = "_blank";
@@ -1235,49 +1335,23 @@
       h3.appendChild(titleLink);
       card.appendChild(h3);
 
-      if (blurb) {
-        card.appendChild(el("p", "mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400", blurb));
+      const effectLine = (item.dev_brief && item.dev_brief.why_care) || blurb;
+      if (effectLine) {
+        card.appendChild(el("p", "mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400", effectLine));
       }
 
-      if (item.dev_brief && item.dev_brief.why_care) {
-        const whyBox = el(
-          "div",
-          "mt-2.5 rounded-lg border border-blue-500/20 bg-blue-500/[0.04] px-2.5 py-2 text-[11px] leading-snug text-zinc-700 dark:border-blue-400/20 dark:bg-blue-500/[0.07] dark:text-zinc-300"
-        );
-        whyBox.appendChild(el("span", "font-semibold text-blue-700 dark:text-blue-300", "Why you should care: "));
-        whyBox.appendChild(document.createTextNode(item.dev_brief.why_care));
-        card.appendChild(whyBox);
-      }
-
-      if (item.dev_brief && (item.dev_brief.what_changed || item.dev_brief.how_to_use || item.dev_brief.install_cmd)) {
-        const details = el("details", "mt-2 text-[11px] text-zinc-600 dark:text-zinc-400");
-        details.appendChild(
-          el("summary", "cursor-pointer font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200", "⚡ What changed & how to use it")
-        );
-        const body = el("div", "mt-1.5 space-y-1.5 rounded-lg bg-zinc-50 p-2.5 dark:bg-zinc-900/70");
-        if (item.dev_brief.what_changed) {
-          const p = el("p");
-          p.appendChild(el("span", "font-semibold text-zinc-800 dark:text-zinc-200", "Changed: "));
-          p.appendChild(document.createTextNode(item.dev_brief.what_changed));
-          body.appendChild(p);
-        }
-        if (item.dev_brief.how_to_use) {
-          const p = el("p");
-          p.appendChild(el("span", "font-semibold text-zinc-800 dark:text-zinc-200", "How to use: "));
-          p.appendChild(document.createTextNode(item.dev_brief.how_to_use));
-          body.appendChild(p);
-        }
-        if (item.dev_brief.install_cmd) {
-          const cmdWrap = el("div", "flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-white px-2 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950");
-          cmdWrap.appendChild(el("code", "truncate text-zinc-800 dark:text-zinc-200", item.dev_brief.install_cmd));
-          const copyBtn = el("button", "copy-cmd-btn shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400", "Copy");
-          copyBtn.type = "button";
-          copyBtn.setAttribute("data-copy-cmd", item.dev_brief.install_cmd);
-          cmdWrap.appendChild(copyBtn);
-          body.appendChild(cmdWrap);
-        }
-        details.appendChild(body);
-        card.appendChild(details);
+      if (
+        ["github_trending", "github_release"].includes(item.source_kind || "") &&
+        item.dev_brief &&
+        item.dev_brief.install_cmd
+      ) {
+        const cmdWrap = el("div", "mt-2 flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-mono text-[10px] dark:border-zinc-800 dark:bg-zinc-950");
+        cmdWrap.appendChild(el("code", "truncate text-zinc-800 dark:text-zinc-200", item.dev_brief.install_cmd));
+        const copyBtn = el("button", "copy-cmd-btn shrink-0 rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-zinc-300", "Copy");
+        copyBtn.type = "button";
+        copyBtn.setAttribute("data-copy-cmd", item.dev_brief.install_cmd);
+        cmdWrap.appendChild(copyBtn);
+        card.appendChild(cmdWrap);
       }
 
       card.appendChild(createSummaryBox(item, false));
@@ -1289,26 +1363,180 @@
       return card;
     }
 
+    const initialMustKnowNodes = (() => {
+      const list = document.getElementById("must-know-list");
+      return list ? Array.from(list.children).map((node) => node.cloneNode(true)) : [];
+    })();
+
+    function updateMustKnowForStack(personalized) {
+      const mustKnowSection = document.getElementById("must-know-section");
+      const mustKnowList = document.getElementById("must-know-list");
+      const mustKnowHeading = document.getElementById("must-know-heading");
+      if (!mustKnowList || !mustKnowHeading) return new Set();
+
+      const stacks = readSelectedStacks();
+      // Server picks are only valid for the window the page was loaded with
+      const hiddenIds = new Set(readNotInterested().ids);
+      const nodes = initialMustKnowNodes.filter((n) => !hiddenIds.has(Number(n.getAttribute("data-item-id"))));
+      if (stacks.length === 0 && currentDays === initialDays && nodes.length > 0) {
+        mustKnowHeading.textContent = "🔥 Must Know";
+        mustKnowList.replaceChildren(...nodes.map((n) => n.cloneNode(true)));
+        if (mustKnowSection && !currentQuery && !sinceLastVisitOnly) {
+          mustKnowSection.classList.remove("hidden");
+        }
+        return new Set(nodes.map((n) => Number(n.getAttribute("data-item-id"))));
+      }
+
+      mustKnowHeading.textContent = ["🔥 Must Know", stacks.join(", ")].filter(Boolean).join(" · ");
+      const picked = [];
+      const seenSources = new Set();
+      // Same rule as the server: "act on it" items first, unrated ones as a last resort
+      const relevance = (it) => it.dev_brief?.dev_relevance ?? null;
+      const candidates = personalized
+        .filter((it) => ![0, 1].includes(relevance(it)))
+        .sort((a, b) => (relevance(b) || 0) - (relevance(a) || 0));
+      for (const it of candidates) {
+        const src = String(it.source_name || "").toLowerCase();
+        if (src && seenSources.has(src)) continue;
+        if (src) seenSources.add(src);
+        picked.push(it);
+        if (picked.length >= MUST_KNOW_ITEMS) break;
+      }
+
+      if (picked.length === 0) {
+        if (mustKnowSection) mustKnowSection.classList.add("hidden");
+        return new Set();
+      }
+      if (mustKnowSection && !currentQuery && !sinceLastVisitOnly) {
+        mustKnowSection.classList.remove("hidden");
+      }
+
+      const ids = new Set();
+      const frag = document.createDocumentFragment();
+      picked.forEach((mk) => {
+        if (mk.id) ids.add(Number(mk.id));
+        const li = el("li", "flex items-start gap-2.5");
+        li.setAttribute("data-item-id", String(mk.id || ""));
+        const body = el("div", "min-w-0 flex-1");
+        const topRow = el("div", "flex flex-wrap items-center gap-1.5");
+        const imp = mk.dev_brief && mk.dev_brief.impact_label ? mk.dev_brief.impact_label : "";
+        if (imp) {
+          const impCls =
+            imp === "BREAKING" ? "bg-rose-500/15 text-rose-700 dark:text-rose-300" :
+            imp === "SECURITY" ? "bg-amber-500/15 text-amber-800 dark:text-amber-300" :
+            imp === "NEW MODEL" ? "bg-violet-500/15 text-violet-700 dark:text-violet-300" :
+            "bg-blue-500/15 text-blue-700 dark:text-blue-300";
+          topRow.appendChild(el("span", `rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold ${impCls}`, imp));
+        }
+        const a = el("a", "text-sm font-semibold text-zinc-950 hover:text-blue-600 dark:text-zinc-100 dark:hover:text-blue-400", mk.title || "Untitled");
+        a.href = safeHttpUrl(mk.url);
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        topRow.appendChild(a);
+        topRow.appendChild(el("span", "font-mono text-xs text-zinc-600 dark:text-zinc-300", `· ${mk.source_name || ""}`));
+        if (mk.published_at) {
+          const when = el("time", "relative-time font-mono text-xs text-zinc-600 dark:text-zinc-300", formatShortDate(mk.published_at));
+          when.setAttribute("datetime", mk.published_at);
+          topRow.appendChild(when);
+        }
+        body.appendChild(topRow);
+        const line = (mk.dev_brief && mk.dev_brief.why_care) || mk.short_summary || mk.description || "";
+        if (line) {
+          body.appendChild(el("p", "mt-0.5 line-clamp-1 text-[11px] leading-snug text-zinc-600 dark:text-zinc-400", line));
+        }
+        li.appendChild(body);
+        frag.appendChild(li);
+      });
+      mustKnowList.replaceChildren(frag);
+      return ids;
+    }
+
+    // Re-rendering replaces every card: carry open summaries and keyboard focus over to the new ones
+    function captureCardState() {
+      const openBoxes = Array.from(feedList.querySelectorAll('[id^="summary-overlay-"]')).filter(
+        (box) => !box.classList.contains("hidden")
+      );
+      const focused = document.activeElement?.closest("#feed-list") ? document.activeElement : null;
+      const attr = ["data-bookmark-id", "data-seen-id", "data-not-interested-id", "data-summarize-id"].find(
+        (name) => focused && focused.hasAttribute(name)
+      );
+      const focusedId = attr ? focused.getAttribute(attr) : "";
+      const focusedIndex = attr ? Array.from(feedList.querySelectorAll(`[${attr}]`)).indexOf(focused) : -1;
+
+      return () => {
+        openBoxes.forEach((box) => {
+          const fresh = document.getElementById(box.id);
+          if (!fresh) return;
+          fresh.replaceWith(box); // same node, so a summary still loading lands in it
+          const trigger = feedList.querySelector(`.summarize-btn[data-summarize-id="${box.id.replace("summary-overlay-", "")}"]`);
+          if (trigger) trigger.textContent = "Hide";
+        });
+        if (!attr) return;
+        const sameKind = feedList.querySelectorAll(`[${attr}]`);
+        const target =
+          feedList.querySelector(`[${attr}="${focusedId}"]`) || sameKind[Math.min(focusedIndex, sameKind.length - 1)];
+        if (target) target.focus({ preventScroll: true });
+      };
+    }
+
     function renderFeed() {
       const viewMode = readViewMode();
       const personalized = computePersonalizedItems(rawFeedItems);
+      const mustKnowIds = updateMustKnowForStack(personalized);
+      const mustKnowSection = document.getElementById("must-know-section");
+      const heroVisible = Boolean(
+        activeTab === "today" &&
+        mustKnowSection &&
+        !mustKnowSection.classList.contains("hidden") &&
+        mustKnowIds.size > 0
+      );
+      const feedItems = heroVisible
+        ? personalized.filter((it) => !mustKnowIds.has(Number(it.id)))
+        : personalized;
+
       syncControlButtons();
       updateSavedCountBadge();
 
+      const loadMoreWrap = document.getElementById("load-more-wrap");
+      const loadMoreBtn = document.getElementById("load-more-btn");
+
       if (feedCountLabel) {
-        feedCountLabel.textContent = `${personalized.length} ${personalized.length === 1 ? "item" : "items"}`;
+        if (!hydrated) {
+          feedCountLabel.textContent = "";
+        } else if (feedItems.length > visibleLimit) {
+          feedCountLabel.textContent = `${visibleLimit} of ${feedItems.length}`;
+        } else if (heroVisible && feedItems.length === 0) {
+          feedCountLabel.textContent = "";
+        } else {
+          feedCountLabel.textContent = `${feedItems.length} ${feedItems.length === 1 ? "item" : "items"}`;
+        }
       }
 
-      if (personalized.length === 0) {
+      if (feedItems.length === 0) {
         feedList.replaceChildren();
         feedList.classList.add("hidden");
+        if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
         if (feedEmptyState) {
-          feedEmptyState.classList.remove("hidden");
+          // Everything that matched is already listed in Must Know, so there is nothing to apologise for
+          feedEmptyState.classList.toggle("hidden", heroVisible);
           if (feedEmptyText) {
-            if (activeTab === "saved") {
+            const winLabel = currentDays === 1 ? "24 hours" : `${currentDays} days`;
+            if (!hydrated) {
+              feedEmptyText.textContent = "Loading…";
+            } else if (loadFailed) {
+              feedEmptyText.textContent = "Couldn't load items. Check your connection and reload the page.";
+            } else if (activeTab === "saved") {
               feedEmptyText.textContent = "No saved items yet. Click the bookmark icon on any card or row to save it locally.";
+            } else if (activeTab === "breaking") {
+              feedEmptyText.textContent = `No breaking changes in the last ${winLabel}.`;
+            } else if (activeTab === "videos") {
+              feedEmptyText.textContent = `No full-length videos in the last ${winLabel}. Shorts are left out. Try 7d or 14d.`;
+            } else if (activeTab === "coding") {
+              feedEmptyText.textContent = `No AI coding tool updates in the last ${winLabel}. Try switching to 7d or 14d.`;
+            } else if (activeTab === "repos") {
+              feedEmptyText.textContent = `No repo releases or trending repos in the last ${winLabel}. Try switching to 7d or 14d.`;
             } else {
-              feedEmptyText.textContent = "No items match your current filters. Try expanding the time window or resetting hidden items.";
+              feedEmptyText.textContent = `No items match your current filters in the last ${winLabel}. Try expanding the time window or resetting filters.`;
             }
           }
         }
@@ -1324,80 +1552,74 @@
       } else if (activeTab === "videos") {
         feedList.className = "grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3";
       } else {
-        feedList.className = "grid grid-cols-1 items-start gap-4 md:grid-cols-2";
+        feedList.className = "grid grid-cols-1 gap-4 md:grid-cols-2";
       }
 
+      const visibleItems = feedItems.slice(0, visibleLimit);
       const frag = document.createDocumentFragment();
-      personalized.forEach((item) => {
+      visibleItems.forEach((item) => {
         frag.appendChild(viewMode === "compact" ? buildCompactRow(item) : buildCardItem(item));
       });
+      const restoreCardState = captureCardState();
       feedList.replaceChildren(frag);
-      formatRelativeTimes(feedList);
+      restoreCardState();
+      formatRelativeTimes(document);
+
+      if (loadMoreWrap && loadMoreBtn) {
+        const remaining = hydrated ? feedItems.length - visibleItems.length : 0;
+        if (remaining > 0) {
+          loadMoreBtn.textContent = `Show more (${remaining} more)`;
+          loadMoreWrap.classList.remove("hidden");
+        } else {
+          loadMoreWrap.classList.add("hidden");
+        }
+      }
     }
 
-    async function fetchAndRenderFeed() {
+    async function fetchJsonList(url) {
+      try {
+        const res = await fetch(url);
+        const data = res.ok ? await res.json() : null;
+        return Array.isArray(data) ? data : null;
+      } catch {
+        return null;
+      }
+    }
+
+    // Full item list for the active tab, or null when the API is unreachable
+    async function loadFeedItems() {
       if (activeTab === "saved") {
         const savedIds = readIdList(STORAGE_KEYS.saved);
-        if (savedIds.length === 0) {
-          rawFeedItems = [];
-          renderFeed();
-          return;
-        }
-        try {
-          const res = await fetch(`/api/items?ids=${encodeURIComponent(savedIds.join(","))}&limit=200`);
-          if (res.ok) {
-            const data = await res.json();
-            if (Array.isArray(data)) {
-              rawFeedItems = data;
-              renderFeed();
-              return;
-            }
-          }
-        } catch {
-          // fallback to SSR if available
-        }
-        renderFeed();
-        return;
+        if (savedIds.length === 0) return [];
+        return fetchJsonList(`/api/items?ids=${encodeURIComponent(savedIds.join(","))}&limit=200`);
       }
 
-      const params = new URLSearchParams({ days: String(currentDays), limit: "100" });
+      const fetchLimit = ["coding", "repos", "breaking"].includes(activeTab) ? "250" : "100";
+      const params = new URLSearchParams({ days: String(currentDays), limit: fetchLimit });
       if (activeTab === "videos") params.set("item_type", "video");
       else if (activeTab === "blogs") params.set("item_type", "blog");
       if (currentQuery) params.set("q", currentQuery);
 
-      try {
-        const rankedRes = await fetch(`/api/feed/ranked?${params.toString()}`);
-        if (rankedRes.ok) {
-          const rankedData = await rankedRes.json();
-          if (Array.isArray(rankedData) && rankedData.length > 0) {
-            rawFeedItems = rankedData;
-            renderFeed();
-            return;
-          }
-        }
-      } catch {
-        // fallback below
-      }
+      const ranked = await fetchJsonList(`/api/feed/ranked?${params.toString()}`);
+      if (ranked && ranked.length > 0) return ranked;
+      return fetchJsonList(`/api/items?${params.toString()}`);
+    }
 
-      try {
-        const itemsRes = await fetch(`/api/items?${params.toString()}`);
-        if (itemsRes.ok) {
-          const itemsData = await itemsRes.json();
-          if (Array.isArray(itemsData)) {
-            if (itemsData.length > 0 || currentDays !== initialDays || ssrItems.length === 0) {
-              rawFeedItems = itemsData;
-            }
-            renderFeed();
-            return;
-          }
-        }
-      } catch {
-        // fallback to SSR
-      }
+    async function fetchAndRenderFeed() {
+      const seq = ++fetchSeq;
+      const requestedDays = currentDays;
+      const items = await loadFeedItems();
+      if (seq !== fetchSeq) return; // a newer request superseded this one
 
-      if (currentDays !== initialDays) {
-        rawFeedItems = [];
+      const onInitialWindow = requestedDays === initialDays;
+      if (items && (items.length > 0 || activeTab === "saved" || !onInitialWindow)) {
+        rawFeedItems = items;
+      } else {
+        // Empty or failed: server-rendered items are only right for the initial window
+        rawFeedItems = onInitialWindow ? ssrItems : [];
       }
+      loadFailed = items === null;
+      hydrated = true;
       renderFeed();
     }
 
@@ -1415,6 +1637,7 @@
         const nextDays = Number(btn.getAttribute("data-days-btn") || 7);
         if (nextDays === currentDays) return;
         currentDays = nextDays;
+        visibleLimit = DEFAULT_PAGE_SIZE;
         const nextParams = new URLSearchParams(window.location.search);
         if (currentDays === 7) nextParams.delete("days");
         else nextParams.set("days", String(currentDays));
@@ -1433,6 +1656,7 @@
           ? current.filter((t) => t !== topic)
           : [...current, topic];
         writeInterests(next);
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
       });
     });
@@ -1441,6 +1665,7 @@
     if (clearTopicsBtn) {
       clearTopicsBtn.addEventListener("click", () => {
         localStorage.removeItem(STORAGE_KEYS.interests);
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
       });
     }
@@ -1449,6 +1674,7 @@
     if (hideSeenBtn) {
       hideSeenBtn.addEventListener("click", () => {
         writeHideSeen(!readHideSeen());
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
       });
     }
@@ -1461,6 +1687,7 @@
           return;
         }
         sinceLastVisitOnly = !sinceLastVisitOnly;
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
       });
     }
@@ -1474,6 +1701,7 @@
           ? current.filter((x) => x !== st)
           : [...current, st];
         writeSelectedStacks(next);
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
       });
     });
@@ -1482,43 +1710,24 @@
     if (clearStackBtn) {
       clearStackBtn.addEventListener("click", () => {
         writeSelectedStacks([]);
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
       });
     }
 
-    document.addEventListener("click", async (e) => {
-      const starterBtn = e.target.closest(".ask-starter-btn");
-      if (starterBtn) {
-        const promptText = starterBtn.getAttribute("data-ask-starter") || "";
-        const inputEl = document.getElementById("ask-question-input");
-        const formEl = document.getElementById("ask-feed-form");
-        if (inputEl && formEl && promptText) {
-          inputEl.value = promptText;
-          formEl.requestSubmit();
-        }
-        return;
-      }
-
-      const copyBtn = e.target.closest(".copy-cmd-btn");
-      if (!copyBtn) return;
-      const cmd = copyBtn.getAttribute("data-copy-cmd") || "";
-      if (!cmd) return;
-      try {
-        await navigator.clipboard.writeText(cmd);
-        const prev = copyBtn.textContent;
-        copyBtn.textContent = "Copied!";
-        setTimeout(() => {
-          copyBtn.textContent = prev || "Copy";
-        }, 1200);
-        showToast("Copied command to clipboard.");
-      } catch {
-        showToast("Copy failed—select and copy manually.", true);
-      }
-    });
+    // Mobile expandable search, Escape/outside-click menus, '/' shortcut, Ask starters & Copy buttons live globally below
+    const loadMoreBtn = document.getElementById("load-more-btn");
+    if (loadMoreBtn) {
+      loadMoreBtn.addEventListener("click", () => {
+        visibleLimit += DEFAULT_PAGE_SIZE;
+        renderFeed();
+      });
+    }
 
     if (resetNotInterestedBtn) {
       resetNotInterestedBtn.addEventListener("click", () => {
         writeNotInterested({ ids: [], sources: [], tags: [] });
+        visibleLimit = DEFAULT_PAGE_SIZE;
         renderFeed();
         showToast("Cleared hidden items.");
       });
@@ -1916,5 +2125,76 @@
         showToast(err.message, true);
       }
     });
+  });
+  // ---------------------------------------------------------------------------
+  // 11. Global Helpers (work on /, /models, /brief/*, and /sources)
+  // ---------------------------------------------------------------------------
+  const globalMobileSearchToggle = document.getElementById("mobile-search-toggle-btn");
+  const globalMobileSearchRow = document.getElementById("mobile-search-row");
+  const globalMobileSearchInput = document.getElementById("mobile-search-input");
+  if (globalMobileSearchToggle && globalMobileSearchRow) {
+    globalMobileSearchToggle.addEventListener("click", () => {
+      const isHidden = globalMobileSearchRow.classList.toggle("hidden");
+      globalMobileSearchToggle.setAttribute("aria-expanded", isHidden ? "false" : "true");
+      if (!isHidden && globalMobileSearchInput) {
+        globalMobileSearchInput.focus();
+      }
+    });
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      document.querySelectorAll("details[open]").forEach((d) => {
+        d.open = false;
+      });
+      return;
+    }
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) {
+      return;
+    }
+    const searchInputs = Array.from(document.querySelectorAll('input[name="q"]'));
+    const visible = searchInputs.find((inp) => inp.offsetParent !== null) || document.getElementById("global-search");
+    if (visible) {
+      e.preventDefault();
+      visible.focus();
+      if (typeof visible.select === "function") visible.select();
+    }
+  });
+
+  document.addEventListener("click", async (e) => {
+    // Close open <details> menus (Filters, header overflow) on outside click
+    document.querySelectorAll("details[open]").forEach((d) => {
+      if (!d.contains(e.target)) d.open = false;
+    });
+
+    const starterBtn = e.target.closest(".ask-starter-btn");
+    if (starterBtn) {
+      const promptText = starterBtn.getAttribute("data-ask-starter") || "";
+      const inputEl = document.getElementById("ask-question-input");
+      const formEl = document.getElementById("ask-feed-form");
+      if (inputEl && formEl && promptText) {
+        inputEl.value = promptText;
+        formEl.requestSubmit();
+      }
+      return;
+    }
+
+    const copyBtn = e.target.closest(".copy-cmd-btn");
+    if (!copyBtn) return;
+    const cmd = copyBtn.getAttribute("data-copy-cmd") || "";
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      const prev = copyBtn.textContent;
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => {
+        copyBtn.textContent = prev || "Copy";
+      }, 1200);
+      showToast("Copied to clipboard.");
+    } catch {
+      showToast("Copy failed—select and copy manually.", true);
+    }
   });
 })();

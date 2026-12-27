@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import Settings, get_settings
 from app.models import FeedItem, RankedFeedCache, Source
 from app.schemas import ScoreBreakdown
-from app.services.fetcher import is_ai_relevant, is_youtube_short
+from app.services.fetcher import (
+    classify_impact_label,
+    is_ai_relevant,
+    is_company_or_hardware_fluff,
+    is_noisy_release,
+    is_youtube_short,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +109,32 @@ def _compute_clickbait_penalty(title: str) -> float:
     return min(1.0, 0.5 * matches)
 
 
+# Score shift per dev_relevance rating (0 off-topic .. 3 act on it)
+_DEV_RELEVANCE_SHIFT = (-0.30, -0.12, 0.08, 0.25)
+
+
+# Score boost per impact label
+_IMPACT_BOOST = {"BREAKING": 0.25, "SECURITY": 0.22, "NEW MODEL": 0.18, "PRICE / API": 0.12}
+
+
+def impact_boost(item: FeedItem, source_kind: str) -> float:
+    label = (getattr(item, "dev_brief", None) or {}).get("impact_label") or classify_impact_label(
+        item.title or "", getattr(item, "description", None) or "", source_kind
+    )
+    return _IMPACT_BOOST.get(label, 0.0)
+
+
+def developer_relevance_shift(item: FeedItem) -> float:
+    """Move developer-relevant items up and off-topic ones down; unrated items stay where they are."""
+    rating = (getattr(item, "dev_brief", None) or {}).get("dev_relevance")
+    if rating is not None:
+        return _DEV_RELEVANCE_SHIFT[rating]
+    # Nothing to rate it by (no text), or clearly business news: rank as "good to know" at best
+    if not getattr(item, "description", None) or is_company_or_hardware_fluff(item.title or ""):
+        return _DEV_RELEVANCE_SHIFT[1]
+    return 0.0
+
+
 def _score_breakdown(
     item: FeedItem,
     source: Source | None,
@@ -141,6 +173,8 @@ def _score_breakdown(
         + (settings.rank_weight_trending * trending_score)
         + (settings.rank_weight_engagement * engagement_score)
         - (settings.rank_clickbait_penalty * clickbait_penalty)
+        + developer_relevance_shift(item)
+        + impact_boost(item, source_kind)
     )
 
     if emit_log:
@@ -484,7 +518,10 @@ def rebuild_ranked_feed_cache(
     for row in rows:
         src = source_map.get(row.source_id) or row.source
         source_name = src.name if src else (row.author or "")
+        source_kind = src.source_kind if src else ("youtube" if row.item_type == "video" else "blog")
         if row.item_type == "video" and is_youtube_short(row.url, row.title, row.description or ""):
+            continue
+        if is_noisy_release(row.title, source_kind):
             continue
         if not is_ai_relevant(row.title, row.description or "", source_name):
             continue
@@ -543,3 +580,29 @@ def rebuild_ranked_feed_cache(
 
     db.commit()
     return len(scored)
+
+
+def group_repo_releases(items: list) -> list:
+    """Collapse a repo's releases into one card at its best rank, e.g. 'vllm v0.36.0 (+2 more)'.
+
+    Shows the newest release, or the newest breaking one so an update never hides a breaking change.
+    """
+    releases: dict[str, list] = {}
+    for it in items:
+        if getattr(it, "source_kind", "") == "github_release":
+            releases.setdefault(getattr(it, "source_name", "") or "", []).append(it)
+
+    grouped: list = []
+    for it in items:
+        if getattr(it, "source_kind", "") == "github_release":
+            group = releases.pop(getattr(it, "source_name", "") or "", None)
+            if group is None:
+                continue  # this repo already has its card
+            if len(group) > 1:
+                shown = max(group, key=lambda r: (bool(r.dev_brief and r.dev_brief.is_breaking), r.published_at))
+                update = {"title": f"{shown.title} (+{len(group) - 1} more)"}
+                if hasattr(shown, "final_score"):  # keep the group's best score: app.js sorts by it
+                    update["final_score"] = max(r.final_score for r in group)
+                it = shown.model_copy(update=update)
+        grouped.append(it)
+    return grouped

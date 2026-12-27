@@ -144,7 +144,7 @@ async def backfill_missing_embeddings(
 
     rows = (
         db.query(FeedItem)
-        .filter(FeedItem.embedding.is_(None))
+        .filter(FeedItem.embedding.is_(None), FeedItem.source.has(is_active=True))
         .order_by(FeedItem.published_at.desc())
         .limit(limit)
         .all()

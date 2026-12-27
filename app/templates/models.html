@@ -17,16 +17,58 @@
     </div>
   </div>
 
-  <div class="overflow-x-auto rounded-xl border border-zinc-200/90 bg-white dark:border-zinc-800/80 dark:bg-[#111113]">
-    <table class="w-full min-w-[780px] border-collapse text-left text-xs">
+  <!-- Mobile Cards (1 card per model with price at top) -->
+  <div class="grid grid-cols-1 gap-3 md:hidden">
+    {% for m in models %}
+    <article
+      class="model-row rounded-xl border border-zinc-200/90 bg-white p-4 dark:border-zinc-800/80 dark:bg-[#111113]"
+      data-open="{{ 'true' if m.open_weights else 'false' }}"
+      data-caps="{{ (m.capabilities|join(','))|lower }}"
+    >
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h2 class="text-base font-semibold text-zinc-950 dark:text-white">
+            <a href="{{ m.docs_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-blue-600 dark:hover:text-blue-400">{{ m.name }}</a>
+          </h2>
+          <p class="text-xs text-zinc-600 dark:text-zinc-300">{{ m.provider }} &middot; {{ m.context_window }} ctx</p>
+        </div>
+        <div class="shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-right font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950">
+          <div class="font-semibold text-zinc-900 dark:text-zinc-100">{{ m.input_per_1m }} / {{ m.output_per_1m }}</div>
+          <div class="text-[10px] text-zinc-500 dark:text-zinc-400">in / out per 1M</div>
+        </div>
+      </div>
+
+      <p class="mt-2 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">{{ m.best_for }}</p>
+
+      <div class="mt-2.5 flex items-center justify-between gap-2 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950">
+        <code class="truncate text-zinc-800 dark:text-zinc-200">{{ m.api_id }}</code>
+        <button type="button" data-copy-cmd="{{ m.api_id|e }}" class="copy-cmd-btn shrink-0 rounded px-1.5 py-0.5 text-xs font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400">Copy</button>
+      </div>
+
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-400">
+        <div class="flex flex-wrap gap-1">
+          {% for cap in m.capabilities %}
+            <span class="rounded-full border border-zinc-200 px-2 py-0.5 text-[11px] dark:border-zinc-800">{{ cap }}</span>
+          {% endfor %}
+        </div>
+        <span class="whitespace-nowrap font-mono text-xs">Verified {{ m.last_verified }}</span>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+
+  <!-- Desktop Table -->
+  <div class="hidden overflow-x-auto rounded-xl border border-zinc-200/90 bg-white dark:border-zinc-800/80 dark:bg-[#111113] md:block">
+    <table class="w-full border-collapse text-left text-xs">
       <thead>
-        <tr class="border-b border-zinc-200/80 bg-zinc-50/80 font-mono text-[10px] uppercase tracking-wider text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
-          <th class="px-4 py-3">Model</th>
-          <th class="px-4 py-3">API Model ID</th>
-          <th class="px-4 py-3">Context</th>
-          <th class="px-4 py-3">Input / 1M</th>
-          <th class="px-4 py-3">Output / 1M</th>
-          <th class="px-4 py-3">Best For</th>
+        <tr class="border-b border-zinc-200/80 bg-zinc-50/80 font-mono text-[11px] uppercase tracking-wider text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+          <th class="px-2.5 py-2.5">Model</th>
+          <th class="whitespace-nowrap px-2.5 py-2.5">API Model ID</th>
+          <th class="whitespace-nowrap px-2 py-2.5">Ctx</th>
+          <th class="whitespace-nowrap px-2 py-2.5">In/1M</th>
+          <th class="whitespace-nowrap px-2 py-2.5">Out/1M</th>
+          <th class="px-2.5 py-2.5">Best For</th>
+          <th class="whitespace-nowrap px-2.5 py-2.5">Verified</th>
         </tr>
       </thead>
       <tbody id="model-tracker-tbody" class="divide-y divide-zinc-200/70 dark:divide-zinc-800/70">
@@ -37,33 +79,34 @@
           data-caps="{{ (m.capabilities|join(','))|lower }}"
         >
           <td class="px-4 py-3 align-top">
-            <div class="font-semibold text-zinc-950 dark:text-white">
+            <div class="text-sm font-semibold text-zinc-950 dark:text-white">
               <a href="{{ m.docs_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-blue-600 dark:hover:text-blue-400">{{ m.name }}</a>
             </div>
-            <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500 dark:text-zinc-400">
+            <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300">
               <span>{{ m.provider }}</span>
               {% if m.open_weights %}
-                <span class="rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-mono font-semibold text-emerald-700 dark:text-emerald-300">Open</span>
+                <span class="rounded-full bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">Open</span>
               {% endif %}
             </div>
           </td>
-          <td class="px-4 py-3 align-top">
-            <div class="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
-              <code class="text-zinc-800 dark:text-zinc-200">{{ m.api_id }}</code>
-              <button type="button" data-copy-cmd="{{ m.api_id|e }}" class="copy-cmd-btn rounded px-1 py-0.5 text-[10px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400">Copy</button>
+          <td class="whitespace-nowrap px-3 py-3 align-top">
+            <div class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 font-mono text-xs dark:border-zinc-800 dark:bg-zinc-950">
+              <code class="whitespace-nowrap text-zinc-800 dark:text-zinc-200">{{ m.api_id }}</code>
+              <button type="button" data-copy-cmd="{{ m.api_id|e }}" class="copy-cmd-btn shrink-0 rounded px-1 py-0.5 text-[11px] font-semibold text-blue-600 hover:bg-blue-500/10 dark:text-blue-400">Copy</button>
             </div>
           </td>
-          <td class="px-4 py-3 align-top font-mono font-medium text-zinc-800 dark:text-zinc-200">{{ m.context_window }}</td>
-          <td class="px-4 py-3 align-top font-mono text-zinc-700 dark:text-zinc-300">{{ m.input_per_1m }}</td>
-          <td class="px-4 py-3 align-top font-mono text-zinc-700 dark:text-zinc-300">{{ m.output_per_1m }}</td>
-          <td class="px-4 py-3 align-top text-zinc-600 dark:text-zinc-400">
+          <td class="whitespace-nowrap px-2.5 py-3 align-top font-mono font-medium text-zinc-800 dark:text-zinc-200">{{ m.context_window }}</td>
+          <td class="whitespace-nowrap px-2.5 py-3 align-top font-mono text-zinc-700 dark:text-zinc-300">{{ m.input_per_1m }}</td>
+          <td class="whitespace-nowrap px-2.5 py-3 align-top font-mono text-zinc-700 dark:text-zinc-300">{{ m.output_per_1m }}</td>
+          <td class="px-4 py-3 align-top text-zinc-700 dark:text-zinc-300">
             <p>{{ m.best_for }}</p>
             <div class="mt-1.5 flex flex-wrap gap-1">
               {% for cap in m.capabilities %}
-                <span class="rounded-full border border-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">{{ cap }}</span>
+                <span class="rounded-full border border-zinc-200 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">{{ cap }}</span>
               {% endfor %}
             </div>
           </td>
+          <td class="whitespace-nowrap px-4 py-3 align-top font-mono text-xs text-zinc-600 dark:text-zinc-300">{{ m.last_verified }}</td>
         </tr>
         {% endfor %}
       </tbody>

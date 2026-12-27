@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.config import get_settings
 from app.database import get_db
@@ -90,7 +90,15 @@ def list_items(
     db: Session = Depends(get_db),
 ):
     parsed_ids = parse_ids_param(ids)
-    query = db.query(FeedItem).options(joinedload(FeedItem.source)).join(Source)
+    query = (
+        db.query(FeedItem)
+        .options(
+            joinedload(FeedItem.source),
+            defer(FeedItem.embedding),
+            defer(FeedItem.search_tsv),
+        )
+        .join(Source)
+    )
 
     if parsed_ids:
         query = query.filter(FeedItem.id.in_(parsed_ids))
@@ -129,7 +137,26 @@ def list_items(
     return serialized[:limit]
 
 
-@router.get("/api/feed/ranked", response_model=list[RankedFeedItemOut])
+# Internal scoring / sync fields the feed UI never reads; dropping them keeps the home page payload small.
+_RANKED_FEED_EXCLUDE = {
+    "__all__": {
+        "score_components": True,
+        "external_id": True,
+        "source_id": True,
+        "author": True,
+        "fetched_at": True,
+        "has_pubdate": True,
+        "dev_brief": {"what_changed", "how_to_use"},
+    }
+}
+_RANKED_DESCRIPTION_CHARS = 300
+
+
+@router.get(
+    "/api/feed/ranked",
+    response_model=list[RankedFeedItemOut],
+    response_model_exclude=_RANKED_FEED_EXCLUDE,
+)
 def list_ranked_feed(
     ids: str | None = Query(default=None),
     item_type: str | None = Query(default=None, pattern="^(video|blog)$"),
@@ -140,7 +167,7 @@ def list_ranked_feed(
     db: Session = Depends(get_db),
 ):
     parsed_ids = parse_ids_param(ids)
-    return query_ranked_items(
+    items = query_ranked_items(
         db,
         ids=parsed_ids or None,
         item_type=item_type,
@@ -149,6 +176,10 @@ def list_ranked_feed(
         q=q,
         limit=limit,
     )
+    for item in items:
+        if item.description:
+            item.description = item.description[:_RANKED_DESCRIPTION_CHARS]
+    return items
 
 
 @router.post("/api/items/{item_id}/summarize", response_model=SummaryResponse)

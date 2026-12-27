@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.config import Settings, get_settings
 from app.models import DailyBrief, FeedItem, Source
 from app.schemas import BriefItemOut, DailyBriefResponse, TryTodayOut
-from app.services.fetcher import TOPIC_KEYWORDS, is_ai_relevant, is_youtube_short
+from app.services.fetcher import TOPIC_KEYWORDS, is_ai_relevant, is_noisy_release, is_youtube_short
 from app.services.ranking import ItemCluster, cluster_items_by_similarity
 from app.services.summarizer import derive_dev_brief
 from app.services.llm import (
@@ -76,6 +76,10 @@ def sample_brief_candidates(
     settings = settings_obj or get_settings()
     ref_now = _ensure_utc(now or datetime.now(timezone.utc))
 
+    def _relevance(item: FeedItem) -> int:
+        rating = (item.dev_brief or {}).get("dev_relevance")
+        return 1 if rating is None else int(rating)
+
     def _fetch_eligible(hours: int) -> list[FeedItem]:
         cutoff = ref_now - timedelta(hours=hours)
         rows = (
@@ -89,9 +93,14 @@ def sample_brief_candidates(
         eligible: list[FeedItem] = []
         for row in rows:
             src_name = row.source.name if row.source else (row.author or "")
+            src_kind = row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog")
             if row.item_type == "video" and is_youtube_short(row.url, row.title, row.description or ""):
                 continue
+            if is_noisy_release(row.title, src_kind):
+                continue
             if not is_ai_relevant(row.title, row.description or "", src_name):
+                continue
+            if _relevance(row) == 0:
                 continue
             eligible.append(row)
         return eligible
@@ -105,9 +114,9 @@ def sample_brief_candidates(
     if not eligible:
         return [], window_label, {}
 
-    def _sort_key(item: FeedItem) -> tuple[datetime, int, int]:
+    def _sort_key(item: FeedItem) -> tuple[int, datetime, int, int]:
         src_rank = item.source.rank if item.source else 100
-        return (_ensure_utc(item.published_at), -int(src_rank), item.id or 0)
+        return (_relevance(item), _ensure_utc(item.published_at), -int(src_rank), item.id or 0)
 
     dated = sorted(
         [it for it in eligible if getattr(it, "has_pubdate", True)],
@@ -265,19 +274,16 @@ def _fallback_why_it_matters(
     section: str,
     cluster_size: int,
 ) -> str:
+    stored = getattr(item, "dev_brief", None)
+    if isinstance(stored, dict) and str(stored.get("why_care") or "").strip():
+        return _clean_one_line(str(stored["why_care"]), max_len=165)
     if cluster_size >= 3:
-        return f"Covered by {cluster_size} independent sources, signaling broad developer impact in {section}."
-    kind_takeaways = {
-        "github_release": f"Release update from {source_name} affecting {section.lower()} dependencies and workflows.",
-        "arxiv": f"New {section.lower()} findings developers can evaluate for model design or RAG pipelines.",
-        "hacker_news": f"Active developer discussion highlighting practical {section.lower()} trade-offs.",
-        "youtube": f"Technical walkthrough from {source_name} demonstrating {section.lower()} patterns.",
-        "github_trending": f"Fast-growing repository in {section.lower()} worth watching for developer tooling.",
-    }
-    return kind_takeaways.get(
-        source_kind,
-        f"Practical {section.lower()} update from {source_name} for AI engineering teams.",
-    )
+        return f"Covered by {cluster_size} independent sources."
+    from app.services.fetcher import strip_hn_boilerplate
+
+    raw_desc = strip_hn_boilerplate(item.description) if source_kind == "hacker_news" else (item.description or "")
+    snippet = _clean_one_line(raw_desc or item.short_summary or item.title, max_len=165)
+    return snippet
 
 
 def _parse_brief_llm_json(raw_text: str, allowed_ids: set[int]) -> dict[int, tuple[str, str]]:
@@ -427,11 +433,17 @@ def _enforce_max_kind_share(
     return result
 
 
+_GITHUB_REPO_URL_RE = re.compile(
+    r"^https://github\.com/[\w.-]+/[\w.-]+(/releases/.*)?/?$",
+    re.IGNORECASE,
+)
+
+
 def _build_try_today(
     trending: list[BriefItemOut],
     sections: dict[str, list[BriefItemOut]],
 ) -> TryTodayOut | None:
-    """Pick one practical AI tool, SDK release, or coding technique for developers to try today."""
+    """Pick one practical AI tool or repo with a real install command or GitHub repo URL. Return None if none qualify."""
     pool: list[BriefItemOut] = []
     for sec in ("Agents", "Engineering", "Systems", "Models", "Research"):
         pool.extend(sections.get(sec) or [])
@@ -439,29 +451,27 @@ def _build_try_today(
     if not pool:
         return None
 
-    # Prefer github_release, github_trending, or coding-tool items
-    preferred = [
-        it
-        for it in pool
-        if it.source_kind in ("github_release", "github_trending")
-        or any(k in it.title.lower() for k in ("cursor", "claude code", "codex", "copilot", "ollama", "vllm", "mcp", "sdk", "cli"))
-    ]
-    chosen = preferred[0] if preferred else pool[0]
-    dev = derive_dev_brief(
-        title=chosen.title,
-        description=chosen.what_changed,
-        short_summary=chosen.why_it_matters,
-        source_name=chosen.source_name,
-        source_kind=chosen.source_kind,
-        url=chosen.url,
-    )
-    return TryTodayOut(
-        title=chosen.title,
-        why=chosen.why_it_matters or dev["why_care"],
-        command=dev.get("install_cmd") or "",
-        url=chosen.url,
-        source_name=chosen.source_name,
-    )
+    stable_pool = [it for it in pool if not is_noisy_release(it.title, "github_release")]
+    for candidate in stable_pool:
+        dev = derive_dev_brief(
+            title=candidate.title,
+            description=candidate.what_changed,
+            short_summary=candidate.why_it_matters,
+            source_name=candidate.source_name,
+            source_kind=candidate.source_kind,
+            url=candidate.url,
+        )
+        has_cmd = bool(dev.get("install_cmd"))
+        has_repo = bool(_GITHUB_REPO_URL_RE.match((candidate.url or "").strip()))
+        if has_cmd or has_repo:
+            return TryTodayOut(
+                title=candidate.title,
+                why=candidate.why_it_matters or candidate.what_changed,
+                command=dev.get("install_cmd") or "",
+                url=candidate.url,
+                source_name=candidate.source_name,
+            )
+    return None
 
 
 def _assemble_brief_structures(
@@ -600,12 +610,29 @@ def get_stored_daily_brief(
     settings_obj: Settings | None = None,
 ) -> DailyBriefResponse:
     """Serve the latest stored DailyBrief with 0 LLM calls, or deterministic zero-LLM cold-start fallback."""
+    settings = settings_obj or get_settings()
+    ref_now = _ensure_utc(now or datetime.now(timezone.utc))
+
     latest = (
         db.query(DailyBrief)
         .order_by(DailyBrief.brief_date.desc(), DailyBrief.updated_at.desc())
         .first()
     )
-    if latest is not None:
+    has_newer_items = (
+        latest is not None
+        and latest.updated_at is not None
+        and db.query(FeedItem.id)
+        .filter(FeedItem.published_at > _ensure_utc(latest.updated_at))
+        .first()
+        is not None
+    )
+    is_stale = (
+        latest is not None
+        and latest.updated_at is not None
+        and (ref_now - _ensure_utc(latest.updated_at)).total_seconds() > 36 * 3600
+        and has_newer_items
+    )
+    if latest is not None and not is_stale:
         raw_json = latest.sections_json or {}
         trending = [
             BriefItemOut.model_validate(item)
@@ -638,9 +665,7 @@ def get_stored_daily_brief(
             cached=True,
         )
 
-    # Cold start / empty daily_briefs: deterministic zero-LLM construction from current DB items
-    settings = settings_obj or get_settings()
-    ref_now = _ensure_utc(now or datetime.now(timezone.utc))
+    # Cold start / empty or stale (>36h) daily_briefs: deterministic zero-LLM construction from current DB items
     selected_items, window_label, source_distribution = sample_brief_candidates(
         db, now=ref_now, settings_obj=settings
     )

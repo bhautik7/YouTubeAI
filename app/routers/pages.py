@@ -6,11 +6,11 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import DailyBrief, FeedItem, RankedFeedCache, Source
+from app.models import DailyBrief, FeedItem, RankedFeedCache, Source, SyncRun
 from app.routers.deps import (
     cluster_size_map,
     compute_stats,
@@ -23,11 +23,12 @@ from app.services.fetcher import (
     INTEREST_TOPICS,
     TECH_STACK_OPTIONS,
     is_ai_relevant,
+    is_noisy_release,
     is_youtube_short,
     topic_relevance_score,
 )
 from app.services.model_catalog import MODEL_CATALOG
-from app.services.ranking import deduplicate_feed_items
+from app.services.ranking import deduplicate_feed_items, group_repo_releases
 from app.services.rss import render_rss_feed
 
 router = APIRouter()
@@ -47,34 +48,101 @@ def _is_coding_tool_item(item: FeedItemOut) -> bool:
     return any(kw in hay for kw in _CODING_TOOL_KEYWORDS)
 
 
+# Cards rendered into the HTML. app.js fetches the full ranked list right after load,
+# so this only covers first paint, crawlers, and the API-down fallback.
+FIRST_PAINT_ITEMS = 10
+MUST_KNOW_ITEMS = 3
+
+DAY_WINDOWS = (1, 3, 7, 14)  # the ranked feed holds 14 days
+
+
+def _dev_relevance(item: FeedItemOut) -> int | None:
+    return item.dev_brief.dev_relevance if item.dev_brief else None
+
+
+def _curate_today_items(
+    items: list[FeedItemOut],
+    *,
+    max_per_source: int = 2,
+    exclude_arxiv: bool = True,
+    limit: int = 45,
+) -> list[FeedItemOut]:
+    """Curate default Today feed (keeps rank order): drop off-topic and raw arXiv items, cap per source."""
+    filtered = [
+        it for it in items
+        if not (exclude_arxiv and it.source_kind == "arxiv") and _dev_relevance(it) != 0
+    ]
+    selected: list[FeedItemOut] = []
+    source_counts: dict[str, int] = {}
+    for item in filtered:
+        src_key = (item.source_name or "").strip().lower()
+        if src_key and source_counts.get(src_key, 0) >= max_per_source:
+            continue
+        if src_key:
+            source_counts[src_key] = source_counts.get(src_key, 0) + 1
+        selected.append(item)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
+def _select_must_know(items: list[FeedItemOut], limit: int = MUST_KNOW_ITEMS) -> list[FeedItemOut]:
+    """Select a few developer-actionable items: max 1 per source, no build tags or chip/office fluff."""
+    eligible = [
+        it for it in items
+        if not is_noisy_release(it.title, it.source_kind)
+        and _dev_relevance(it) not in (0, 1)
+    ]
+    # "Act on it" items first, unrated ones only as a last resort; rank order within each group
+    eligible.sort(key=lambda it: -(_dev_relevance(it) or 0))
+    selected: list[FeedItemOut] = []
+    seen_sources: set[str] = set()
+    for item in eligible:
+        src_key = (item.source_name or "").strip().lower()
+        if src_key and src_key in seen_sources:
+            continue
+        if src_key:
+            seen_sources.add(src_key)
+        selected.append(item)
+        if len(selected) >= limit:
+            break
+    return selected
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard_page(
     request: Request,
     tab: str = Query(default="today", pattern="^(today|coding|repos|breaking|videos|blogs|saved)$"),
-    days: int = Query(default=7, ge=1, le=30),
+    days: int = Query(default=7, ge=1, le=90),
     q: str = Query(default=""),
     topics: str = Query(default=""),
     hide_seen: bool = Query(default=False),
     tag: str = Query(default=""),
     source_id: int | None = Query(default=None),
-    view_mode: str = Query(default="cards", pattern="^(cards|compact)$"),
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
+    days = next((d for d in DAY_WINDOWS if d >= days), DAY_WINDOWS[-1])
     video_cutoff = now - timedelta(days=days)
     blog_cutoff = now - timedelta(days=max(days, 14) if days == 7 else days)
     selected_topics = [
         t.strip() for t in topics.split(",") if t.strip() in INTEREST_TOPICS
     ]
 
-    ranked_models = query_ranked_items(
-        db,
-        item_type="video" if tab == "videos" else ("blog" if tab == "blogs" else None),
-        days=max(days, 14) if days == 7 else days,
-        tag=tag or None,
-        q=q.strip() or None,
-        limit=100,
-    )
+    ranked_days = max(days, 30) if tab == "breaking" else (max(days, 14) if days == 7 else days)
+
+    def _ranked(window: int):
+        return query_ranked_items(
+            db,
+            item_type="video" if tab == "videos" else ("blog" if tab == "blogs" else None),
+            days=window,
+            tag=tag or None,
+            q=q.strip() or None,
+            limit=100,
+        )
+
+    # Today asks for the exact window, like app.js does: releases are grouped inside the query
+    ranked_models = _ranked(days if tab == "today" else ranked_days)
 
     def _query_items(
         item_type: str, cutoff: datetime, limit: int, max_per_channel: int | None
@@ -152,28 +220,39 @@ def dashboard_page(
     today_items: list[FeedItemOut] = []
 
     if tab == "today":
-        today_cutoff = now - timedelta(days=days)
-        in_window = [
-            FeedItemOut.model_validate(r.model_dump())
-            for r in ranked_models
-            if r.published_at >= today_cutoff
-        ]
         # Auto-expand window if current window is sparse so homepage is never empty
-        if len(in_window) < 6 and len(ranked_models) > len(in_window):
-            in_window = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = deduplicate_feed_items(in_window)[:36]
+        if len(ranked_models) < 6 and days < DAY_WINDOWS[-1]:
+            ranked_models = _ranked(DAY_WINDOWS[-1])
+        in_window = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
+        deduped = group_repo_releases(deduplicate_feed_items(in_window))
+        if q.strip() or tag.strip() or "Research" in selected_topics:
+            today_items = deduped[:45]
+        else:
+            today_items = _curate_today_items(
+                deduped,
+                max_per_source=2,
+                exclude_arxiv=True,
+                limit=45,
+            )
     elif tab == "coding":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = deduplicate_feed_items([it for it in all_ranked if _is_coding_tool_item(it)])[:36]
+        today_items = group_repo_releases(
+            deduplicate_feed_items([it for it in all_ranked if _is_coding_tool_item(it)])
+        )[:36]
     elif tab == "repos":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
-        today_items = deduplicate_feed_items(
-            [it for it in all_ranked if it.source_kind in ("github_trending", "github_release")]
+        today_items = group_repo_releases(
+            deduplicate_feed_items(
+                [it for it in all_ranked if it.source_kind in ("github_trending", "github_release")]
+            )
         )[:36]
     elif tab == "breaking":
         all_ranked = [FeedItemOut.model_validate(r.model_dump()) for r in ranked_models]
         today_items = deduplicate_feed_items(
-            [it for it in all_ranked if it.dev_brief and it.dev_brief.is_breaking]
+            [
+                it for it in all_ranked
+                if it.dev_brief and (it.dev_brief.is_breaking or it.dev_brief.impact_label == "SECURITY")
+            ]
         )[:36]
     elif tab == "saved":
         saved_query = (
@@ -225,24 +304,49 @@ def dashboard_page(
     else:
         blogs = _query_items("blog", blog_cutoff, 30, max_per_channel=3)
 
-    ranked_items = [r.model_dump(mode="json") for r in ranked_models]
-    brief = get_stored_daily_brief(db)
+    # Must Know and Try Today render only on the Today tab
+    brief = get_stored_daily_brief(db) if tab == "today" else None
 
-    must_know = today_items[:5] if today_items else [
-        FeedItemOut.model_validate(r.model_dump()) for r in ranked_models[:5]
-    ]
+    # Enrich Must Know Today with real LLM-written why_it_matters from the stored Daily Brief
+    brief_why_by_id: dict[int, str] = {}
+    brief_why_by_url: dict[str, str] = {}
+    if brief:
+        brief_entries: list[BriefItemOut] = list(brief.trending or [])
+        for sec_items in (brief.sections or {}).values():
+            brief_entries.extend(sec_items or [])
+        for be in brief_entries:
+            reason = (be.why_it_matters or "").strip()
+            if not reason:
+                continue
+            if be.item_id is not None:
+                brief_why_by_id[be.item_id] = reason
+            if be.url:
+                brief_why_by_url[be.url.strip()] = reason
+
+    raw_must_know = _select_must_know(today_items) if tab == "today" and not q.strip() else []
+    must_know: list[FeedItemOut] = []
+    for mk in raw_must_know:
+        brief_reason = brief_why_by_id.get(mk.id) or brief_why_by_url.get((mk.url or "").strip())
+        if brief_reason and mk.dev_brief is not None and not mk.dev_brief.why_care:
+            mk = mk.model_copy(
+                update={"dev_brief": mk.dev_brief.model_copy(update={"why_care": brief_reason})}
+            )
+        must_know.append(mk)
+
+    # Avoid duplicating Must Know Today items at the top of the Today feed right below it
+    if must_know:
+        mk_ids = {mk.id for mk in must_know}
+        today_items = [it for it in today_items if it.id not in mk_ids]
 
     return templates.TemplateResponse(
         request=request,
         name="index.html",
         context={
-            "today_items": today_items,
+            "today_items": today_items[:FIRST_PAINT_ITEMS],
             "must_know": must_know,
-            "videos": videos,
-            "blogs": blogs,
-            "ranked_items": ranked_items,
+            "videos": videos[:FIRST_PAINT_ITEMS],
+            "blogs": blogs[:FIRST_PAINT_ITEMS],
             "brief": brief,
-            "view_mode": view_mode,
             "active_tab": tab,
             "days": days,
             "q": q,
@@ -251,6 +355,7 @@ def dashboard_page(
             "tech_stack_options": TECH_STACK_OPTIONS,
             "selected_topics": selected_topics,
             "page_loaded_at": now.isoformat(),
+            "last_synced_at": db.query(func.max(SyncRun.finished_at)).filter(SyncRun.status != "failed").scalar(),
         },
     )
 
@@ -345,26 +450,17 @@ def brief_permalink_page(
 
 @router.get("/sources", response_class=HTMLResponse)
 def sources_page(request: Request, db: Session = Depends(get_db)):
-    yt_sources = (
-        db.query(Source)
-        .filter(Source.source_type == "youtube")
-        .order_by(Source.rank.asc(), Source.name.asc())
-        .all()
-    )
-    blog_sources = (
-        db.query(Source)
-        .filter(Source.source_type == "blog")
-        .order_by(Source.rank.asc(), Source.name.asc())
-        .all()
-    )
+    sources = db.query(Source).order_by(Source.rank.asc(), Source.name.asc()).all()
+    active = [src for src in sources if src.is_active]
     stats = compute_stats(db)
     return templates.TemplateResponse(
         request=request,
         name="sources.html",
         context={
             "stats": stats,
-            "yt_sources": yt_sources,
-            "blog_sources": blog_sources,
+            "yt_sources": [src for src in active if src.source_type == "youtube"],
+            "blog_sources": [src for src in active if src.source_type != "youtube"],
+            "paused_sources": [src for src in sources if not src.is_active],
         },
     )
 

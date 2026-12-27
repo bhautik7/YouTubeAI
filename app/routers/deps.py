@@ -2,21 +2,30 @@
 
 import hmac
 import ipaddress
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 from app.config import get_settings
 from app.models import FeedItem, RankedFeedCache, Source
 from app.schemas import DashboardStats, DevBriefOut, FeedItemOut, RankedFeedItemOut, ScoreBreakdown
-from app.services.fetcher import is_ai_relevant, is_youtube_short
+from app.services.fetcher import (
+    extract_hn_comments,
+    is_ai_relevant,
+    is_company_or_hardware_fluff,
+    is_noisy_release,
+    is_youtube_short,
+    strip_hn_boilerplate,
+)
 from app.services.ranking import (
     cluster_items_by_similarity,
     compute_item_score,
     deduplicate_feed_items,
+    group_repo_releases,
 )
 from app.services.summarizer import derive_dev_brief
 
@@ -130,6 +139,14 @@ def parse_ids_param(ids: str | None) -> list[int]:
     return parsed
 
 
+def _release_title(title: str, source_name: str) -> str:
+    """'v0.36.0' from vllm-project/vllm -> 'vllm v0.36.0'."""
+    repo = source_name.split("/")[-1]
+    if re.search(r"\d+\.\d+", title) and repo.lower() not in title.lower():
+        return f"{repo} {title}"
+    return title
+
+
 def serialize_item(
     item: FeedItem,
     trending_sources: int = 0,
@@ -144,15 +161,26 @@ def serialize_item(
     effective_cluster = max(1, int(cluster_size or 1))
     effective_trending = trending_sources or (effective_cluster if effective_cluster >= 3 else 0)
     source_name = item.source.name if item.source else (item.author or "Unknown")
+    raw_desc = item.description or ""
+    hn_comments = extract_hn_comments(raw_desc) if source_kind == "hacker_news" else None
+    clean_desc = strip_hn_boilerplate(raw_desc) if source_kind == "hacker_news" else item.description
+    clean_short = (
+        strip_hn_boilerplate(item.short_summary)
+        if (source_kind == "hacker_news" and item.short_summary)
+        else item.short_summary
+    )
     dev_brief_dict = derive_dev_brief(
         title=item.title,
-        description=item.description or "",
-        short_summary=item.short_summary,
+        description=clean_desc or "",
+        short_summary=clean_short,
         source_name=source_name,
         source_kind=source_kind,
         url=item.url,
         stored=getattr(item, "dev_brief", None),
     )
+    # Unrated business news is "good to know" at best; set here so the page and app.js agree
+    if dev_brief_dict["dev_relevance"] is None and is_company_or_hardware_fluff(item.title, clean_desc or ""):
+        dev_brief_dict["dev_relevance"] = 1
 
     return FeedItemOut(
         id=item.id,
@@ -162,19 +190,20 @@ def serialize_item(
         source_kind=source_kind,
         external_id=item.external_id,
         item_type=item.item_type,
-        title=item.title,
+        title=_release_title(item.title, source_name) if source_kind == "github_release" else item.title,
         url=item.url,
         thumbnail_url=item.thumbnail_url,
         author=item.author,
-        description=item.description,
+        description=clean_desc or None,
         ai_summary=item.ai_summary,
-        short_summary=item.short_summary,
+        short_summary=clean_short or None,
         dev_brief=DevBriefOut.model_validate(dev_brief_dict),
         tags=tags,
         is_bookmarked=bool(item.is_bookmarked),
         is_seen=bool(item.is_seen),
         has_pubdate=bool(getattr(item, "has_pubdate", True)),
         hn_points=getattr(item, "hn_points", None),
+        hn_comments=hn_comments,
         trending_sources=effective_trending,
         cluster_size=effective_cluster,
         published_at=item.published_at,
@@ -235,7 +264,13 @@ def query_ranked_items(
     if has_cache:
         query = (
             db.query(RankedFeedCache)
-            .options(joinedload(RankedFeedCache.item).joinedload(FeedItem.source))
+            .options(
+                joinedload(RankedFeedCache.item).options(
+                    joinedload(FeedItem.source),
+                    defer(FeedItem.embedding),
+                    defer(FeedItem.search_tsv),
+                )
+            )
             .join(FeedItem, RankedFeedCache.item_id == FeedItem.id)
             .join(Source, FeedItem.source_id == Source.id)
         )
@@ -288,7 +323,11 @@ def query_ranked_items(
             )
 
         if not ids or len(found_ids) == len(ids):
-            return deduplicate_feed_items(results)
+            clean = [
+                r for r in results
+                if not is_noisy_release(r.title, r.source_kind)
+            ]
+            return group_repo_releases(deduplicate_feed_items(clean))
 
     # Fallback when cache is empty, or when ?ids= requested items outside the cache
     fallback_query = (
@@ -346,6 +385,9 @@ def query_ranked_items(
         if row.item_type == "video" and is_youtube_short(row.url, row.title, row.description or ""):
             continue
         src_name = row.source.name if row.source else (row.author or "")
+        src_kind = row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog")
+        if is_noisy_release(row.title, src_kind):
+            continue
         if not is_ai_relevant(row.title, row.description or "", src_name):
             continue
         candidates.append(row)
@@ -386,7 +428,7 @@ def query_ranked_items(
                 cluster_source_names=cluster.cluster_source_names,
             )
         )
-    return deduplicate_feed_items(results)
+    return group_repo_releases(deduplicate_feed_items(results))
 
 
 def compute_stats(db: Session) -> DashboardStats:

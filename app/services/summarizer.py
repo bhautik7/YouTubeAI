@@ -2,16 +2,23 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from pydantic import ValidationError
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import Settings, get_settings
 from app.models import FeedItem
 from app.schemas import BatchSummaryItem
-from app.services.fetcher import detect_breaking_change, extract_stack_tags
+from app.services.fetcher import (
+    classify_impact_label,
+    detect_breaking_change,
+    extract_stack_tags,
+    is_noisy_release,
+)
 from app.services.llm import (
     call_gemini as _call_gemini,
     call_openai_compatible as _call_openai_compatible,
@@ -154,13 +161,22 @@ async def summarize_daily_brief(
     return "\n".join(fallback_lines), "fallback"
 
 
+# Existing items this recent are rated once after an upgrade; older ones age out of the feed
+_RERATE_WINDOW_DAYS = 7
+
 SHORT_SUMMARY_BATCH_PROMPT = """Summarize each AI item below for software developers.
 
 Strict rules:
 - Summarize ONLY from the provided "content" (transcript or description). NEVER summarize from title alone.
 - Return ONLY a valid JSON array matching:
-  [{{"id": <int>, "short_summary": "<1-line factual summary, 10-180 chars>", "why_care": "<1 line: why a software developer should care, <=180 chars>", "what_changed": "<1 line: concrete change or release, <=160 chars>", "how_to_use": "<optional short practical tip or command, <=140 chars>", "is_breaking": <true|false>}}]
+  [{{"id": <int>, "short_summary": "<1-line factual summary, 10-180 chars>", "why_care": "<1 line: why a software developer should care, <=180 chars>", "what_changed": "<1 line: concrete change or release, <=160 chars>", "how_to_use": "<optional short practical tip or command, <=140 chars>", "is_breaking": <true|false>, "dev_relevance": <0|1|2|3>}}]
 - Include every requested "id" as an integer.
+- "dev_relevance" rates usefulness to a working software developer:
+  3 = act on it soon: new model or API, breaking change, security issue, major release of a developer tool
+  2 = useful: technique, tutorial, tool, benchmark, or routine release
+  1 = AI industry news that is good to know but changes nothing in daily work
+  0 = entertainment, holiday content, marketing or customer story, finance, politics, or off-topic
+- Leave "why_care" empty when there is no concrete reason for a developer. Never write a generic one.
 - Plain technical English, active voice, no hype, no markdown, no newlines inside values.
 
 Items:
@@ -173,6 +189,10 @@ _INSTALL_CMD_RE = re.compile(
 )
 
 
+_PRERELEASE_RE = re.compile(r"(?:rc\d*|alpha|beta|pre\d*)\b", re.IGNORECASE)
+_COMMIT_TAG_RE = re.compile(r"(?:trunk/|viable/|^[0-9a-f]{7,40}$|^b\d{3,}$)", re.IGNORECASE)
+
+
 def derive_dev_brief(
     title: str,
     description: str = "",
@@ -182,14 +202,20 @@ def derive_dev_brief(
     url: str = "",
     stored: dict | None = None,
 ) -> dict:
-    """Return a structured developer brief dict with why_care, what_changed, how_to_use, is_breaking, install_cmd, stack_tags."""
+    """Return a structured developer brief dict. Never fabricates generic template why_care text."""
     base = dict(stored) if isinstance(stored, dict) else {}
     combined = f"{title} {short_summary or ''} {description or ''}"
     stack_tags = list(base.get("stack_tags") or extract_stack_tags(title, description, source_name))
-    is_breaking = bool(base.get("is_breaking")) or detect_breaking_change(title, description)
+    is_breaking = bool(base.get("is_breaking")) or detect_breaking_change(title, description, source_kind)
+    impact_label = str(base.get("impact_label") or "").strip() or classify_impact_label(
+        title, description, source_kind, is_breaking=is_breaking
+    )
+
+    is_pre = bool(_PRERELEASE_RE.search(title or ""))
+    is_commit_tag = bool(_COMMIT_TAG_RE.search((title or "").strip()))
 
     install_cmd = str(base.get("install_cmd") or "").strip()
-    if not install_cmd:
+    if not install_cmd and not is_commit_tag:
         cmd_match = _INSTALL_CMD_RE.search(combined)
         if cmd_match:
             install_cmd = _WS_RE.sub(" ", cmd_match.group(1)).strip()[:120]
@@ -197,71 +223,57 @@ def derive_dev_brief(
             parsed = urlparse(url)
             parts = [p for p in parsed.path.strip("/").split("/") if p]
             if len(parts) >= 2:
-                repo = f"{parts[0]}/{parts[1]}"
-                if "ollama" in repo.lower():
-                    install_cmd = "brew install ollama"
-                elif "claude-code" in repo.lower():
+                repo = f"{parts[0]}/{parts[1]}".lower()
+                pip_flag = "--pre -U" if is_pre else "-U"
+                if "ollama/ollama" in repo:
+                    install_cmd = "brew upgrade ollama" if not is_pre else ""
+                elif "claude-code" in repo:
                     install_cmd = "npm install -g @anthropic-ai/claude-code"
-                elif "openai/codex" in repo.lower():
+                elif "openai/codex" in repo:
                     install_cmd = "npm install -g @openai/codex"
-                elif "vllm" in repo.lower():
-                    install_cmd = "pip install -U vllm"
-                elif "openai-python" in repo.lower():
-                    install_cmd = "pip install -U openai"
-                elif "anthropic-sdk-python" in repo.lower():
-                    install_cmd = "pip install -U anthropic"
-                elif "transformers" in repo.lower():
-                    install_cmd = "pip install -U transformers"
-                elif "langchain" in repo.lower():
-                    install_cmd = "pip install -U langchain"
-                elif "llama.cpp" in repo.lower():
-                    install_cmd = "brew install llama.cpp"
-                elif "aider" in repo.lower():
-                    install_cmd = "python -m pip install aider-install && aider-install"
-                elif "cline" in repo.lower():
+                elif "vllm-project/vllm" in repo:
+                    install_cmd = f"pip install {pip_flag} vllm"
+                elif "openai/openai-python" in repo:
+                    install_cmd = f"pip install {pip_flag} openai"
+                elif "anthropics/anthropic-sdk-python" in repo:
+                    install_cmd = f"pip install {pip_flag} anthropic"
+                elif "googleapis/python-genai" in repo:
+                    install_cmd = f"pip install {pip_flag} google-genai"
+                elif "huggingface/transformers" in repo:
+                    install_cmd = f"pip install {pip_flag} transformers"
+                elif "langchain-ai/langgraph" in repo:
+                    install_cmd = f"pip install {pip_flag} langgraph"
+                elif "ggml-org/llama.cpp" in repo:
+                    install_cmd = "brew upgrade llama.cpp" if not is_pre else ""
+                elif "aider-ai/aider" in repo:
+                    install_cmd = "python -m pip install -U aider-install && aider-install"
+                elif "cline/cline" in repo:
                     install_cmd = "code --install-extension saoudrizwan.claude-dev"
-                else:
-                    install_cmd = f"git clone https://github.com/{repo}.git"
+                elif "google-gemini/gemini-cli" in repo:
+                    install_cmd = "npm install -g @google/gemini-cli"
+                elif source_kind == "github_trending" and "pytorch/pytorch" not in repo:
+                    install_cmd = f"git clone https://github.com/{parts[0]}/{parts[1]}.git"
 
     what_changed = str(base.get("what_changed") or "").strip()
     if not what_changed:
-        what_changed = _fallback_short_summary(short_summary or description or title)
+        what_changed = _fallback_short_summary(short_summary or description or "")
 
+    # Only keep genuine item-specific why_care (never generic source-type boilerplate)
     why_care = str(base.get("why_care") or "").strip()
-    if not why_care:
-        if is_breaking:
-            why_care = f"Breaking or deprecation alert from {source_name or 'upstream'}—check your dependency pins and migration notes before upgrading."
-        elif source_kind == "github_release":
-            why_care = f"New release in {source_name or 'this SDK/runtime'}—review changelog for new APIs, fixes, or performance wins before upgrading."
-        elif source_kind == "github_trending":
-            why_care = "Fast-growing open-source AI repo you can clone and test locally to speed up your workflow."
-        elif source_kind == "arxiv":
-            why_care = "New research with architecture or benchmark ideas that often show up in production SDKs and open weights next."
-        elif source_kind == "hacker_news":
-            why_care = "High-signal developer discussion—worth scanning for real-world tradeoffs, gotchas, and production feedback."
-        elif source_kind == "youtube":
-            why_care = f"Practical walkthrough from {source_name or 'an AI creator'} covering how to apply this in code or architecture."
-        else:
-            why_care = f"Direct engineering update from {source_name or 'an AI lab'}—impacts model selection, tooling, or API design."
 
     how_to_use = str(base.get("how_to_use") or "").strip()
-    if not how_to_use:
-        if install_cmd:
-            how_to_use = f"Try it locally: `{install_cmd}`"
-        elif source_kind == "github_release":
-            how_to_use = "Pin the new version in a feature branch and run your test suite."
-        elif source_kind == "arxiv":
-            how_to_use = "Check the abstract and linked GitHub implementation before adopting."
-        else:
-            how_to_use = "Open the source link or click Summarize for the 10-point technical breakdown."
+    if not how_to_use and install_cmd:
+        how_to_use = f"Run `{install_cmd}`"
 
     return {
         "why_care": why_care[:220],
         "what_changed": what_changed[:220],
         "how_to_use": how_to_use[:200],
         "is_breaking": is_breaking,
+        "impact_label": impact_label,
         "install_cmd": install_cmd,
         "stack_tags": stack_tags,
+        "dev_relevance": base.get("dev_relevance"),
     }
 
 def _extract_video_id(item: dict) -> str | None:
@@ -308,8 +320,8 @@ def _fallback_short_summary(content: str) -> str:
     return f"{truncated}..."
 
 
-def _parse_batch_summary_response(raw_text: str, allowed_ids: set[int]) -> dict[int, str]:
-    """Strip markdown fences, parse JSON, and validate each item individually with Pydantic."""
+def _parse_batch_summary_entries(raw_text: str, allowed_ids: set[int]) -> dict[int, BatchSummaryItem]:
+    """Strip markdown fences, parse JSON, and validate each item preserving all dev_brief fields."""
     cleaned = _strip_markdown_fences(raw_text)
     parsed = None
     try:
@@ -332,26 +344,31 @@ def _parse_batch_summary_response(raw_text: str, allowed_ids: set[int]) -> dict[
     if not isinstance(parsed, list):
         return {}
 
-    valid: dict[int, str] = {}
+    valid: dict[int, BatchSummaryItem] = {}
     for entry in parsed:
         if not isinstance(entry, dict):
             continue
         candidate = dict(entry)
-        if isinstance(candidate.get("short_summary"), str):
-            candidate["short_summary"] = _WS_RE.sub(" ", candidate["short_summary"]).strip()
+        for field in ("short_summary", "why_care", "what_changed", "how_to_use"):
+            if isinstance(candidate.get(field), str):
+                candidate[field] = _WS_RE.sub(" ", candidate[field]).strip()[:240]
+        if candidate.get("dev_relevance") not in (0, 1, 2, 3):
+            candidate["dev_relevance"] = 1  # rated by the LLM, but unusable: treat as neutral
+        candidate["is_breaking"] = candidate.get("is_breaking") is True
         try:
             validated = BatchSummaryItem.model_validate(candidate)
         except ValidationError:
             continue
         if validated.id in allowed_ids:
-            valid[validated.id] = validated.short_summary
+            valid[validated.id] = validated
     return valid
 
 
 async def _request_batch_summaries(
     batch: list[dict],
     settings: Settings,
-) -> dict[int, str]:
+) -> dict[int, BatchSummaryItem] | None:
+    """Return parsed entries by id, or None when no provider answered."""
     payload_items = [
         {
             "id": it["id"],
@@ -365,19 +382,19 @@ async def _request_batch_summaries(
     prompt = SHORT_SUMMARY_BATCH_PROMPT.format(
         items_json=json.dumps(payload_items, ensure_ascii=False)
     )
-    max_tokens = min(2400, max(500, 140 * len(batch)))
+    max_tokens = min(6000, max(500, 260 * len(batch)))
     raw_text, _ = await _run_llm_prompt(prompt, max_tokens=max_tokens, settings_override=settings)
     if not raw_text:
-        return {}
+        return None
     allowed_ids = {it["id"] for it in batch}
-    return _parse_batch_summary_response(raw_text, allowed_ids)
+    return _parse_batch_summary_entries(raw_text, allowed_ids)
 
 
 async def summarize_short_batch(
     items: list[dict],
     settings_override: Settings | None = None,
-) -> dict[int, str]:
-    """Generate batched 1-line short summaries from transcript or description (never title alone)."""
+) -> dict[int, BatchSummaryItem]:
+    """Summarize and rate items in batches from transcript or description (never title alone)."""
     if not items:
         return {}
 
@@ -420,27 +437,29 @@ async def summarize_short_batch(
         return {}
 
     if not settings.has_llm_key:
-        results: dict[int, str] = {}
+        results: dict[int, BatchSummaryItem] = {}
         for it in eligible:
             fb = _fallback_short_summary(it["content"])
             if fb:
-                results[it["id"]] = fb
+                results[it["id"]] = BatchSummaryItem(id=it["id"], short_summary=fb)
         return results
 
-    results: dict[int, str] = {}
+    results: dict[int, BatchSummaryItem] = {}
     batch_size = max(1, int(settings.summary_batch_size))
     max_retries = max(0, int(settings.max_summary_retries))
+    provider_down = False  # stop calling for this run; unrated items get another chance next sync
 
     for start in range(0, len(eligible), batch_size):
         batch = eligible[start : start + batch_size]
         batch_by_id = {it["id"]: it for it in batch}
 
-        partial = await _request_batch_summaries(batch, settings)
-        results.update(partial)
+        partial = None if provider_down else await _request_batch_summaries(batch, settings)
+        provider_down = partial is None
+        results.update(partial or {})
 
         missing_ids = [it["id"] for it in batch if it["id"] not in results]
         for attempt in range(max_retries):
-            if not missing_ids:
+            if not missing_ids or provider_down:
                 break
             missing_items = [batch_by_id[mid] for mid in missing_ids]
             # Retry missing items together first; final retry runs per-item so one malformed record never blocks others
@@ -448,13 +467,18 @@ async def summarize_short_batch(
             for sub_start in range(0, len(missing_items), sub_size):
                 sub_batch = missing_items[sub_start : sub_start + sub_size]
                 retry_partial = await _request_batch_summaries(sub_batch, settings)
+                if retry_partial is None:
+                    provider_down = True
+                    break
                 results.update(retry_partial)
             missing_ids = [mid for mid in missing_ids if mid not in results]
 
         for mid in missing_ids:
             fb = _fallback_short_summary(batch_by_id[mid]["content"])
             if fb:
-                results[mid] = fb
+                # The LLM answered but could not handle this item: rate it neutral so it is not retried forever
+                rating = None if provider_down else 1
+                results[mid] = BatchSummaryItem(id=mid, short_summary=fb, dev_relevance=rating)
 
     return results
 
@@ -465,9 +489,23 @@ async def backfill_missing_short_summaries(
     item_ids: list[int] | None = None,
     settings_override: Settings | None = None,
 ) -> int:
-    """Populate FeedItem.short_summary for items missing it, prioritizing item_ids if provided."""
+    """Summarize and rate items missing a summary (or, with an LLM, a recent item's rating)."""
     if limit <= 0:
         return 0
+
+    settings = settings_override or get_settings()
+    needs_work = FeedItem.short_summary.is_(None)
+    if settings.has_llm_key:
+        rerate_cutoff = datetime.now(timezone.utc) - timedelta(days=_RERATE_WINDOW_DAYS)
+        needs_work = or_(
+            needs_work,
+            and_(
+                FeedItem.published_at >= rerate_cutoff,
+                FeedItem.dev_brief["dev_relevance"].astext.is_(None),
+            ),
+        )
+    # Posts without body text can't be summarized; skip them so they don't eat the limit every sync
+    has_content = or_(FeedItem.item_type == "video", func.length(func.coalesce(FeedItem.description, "")) > 0)
 
     selected_rows: list[FeedItem] = []
     seen_ids: set[int] = set()
@@ -476,7 +514,7 @@ async def backfill_missing_short_summaries(
         prioritized = (
             db.query(FeedItem)
             .options(joinedload(FeedItem.source))
-            .filter(FeedItem.id.in_(item_ids), FeedItem.short_summary.is_(None))
+            .filter(FeedItem.id.in_(item_ids), needs_work, has_content)
             .order_by(FeedItem.published_at.desc())
             .limit(limit)
             .all()
@@ -490,14 +528,17 @@ async def backfill_missing_short_summaries(
         extra_query = (
             db.query(FeedItem)
             .options(joinedload(FeedItem.source))
-            .filter(FeedItem.short_summary.is_(None))
+            .filter(needs_work, has_content, FeedItem.source.has(is_active=True))
         )
         if seen_ids:
             extra_query = extra_query.filter(FeedItem.id.notin_(seen_ids))
-        extra_rows = (
-            extra_query.order_by(FeedItem.published_at.desc()).limit(remaining).all()
-        )
-        selected_rows.extend(extra_rows)
+        # Nightly/CI builds never reach the feed, so don't spend LLM quota on them
+        extra_rows = extra_query.order_by(FeedItem.published_at.desc()).limit(remaining * 10).all()
+        useful = [
+            row for row in extra_rows
+            if not is_noisy_release(row.title, row.source.source_kind if row.source else "")
+        ]
+        selected_rows.extend(useful[:remaining])
 
     if not selected_rows:
         return 0
@@ -521,15 +562,27 @@ async def backfill_missing_short_summaries(
 
     updated = 0
     row_by_id = {row.id: row for row in selected_rows}
-    for item_id, short_summary in summaries.items():
+    for item_id, entry in summaries.items():
         row = row_by_id.get(item_id)
-        if row is not None and short_summary:
-            row.short_summary = short_summary
-            if row.dev_brief is None:
+        if row is not None:
+            rated = entry.dev_relevance is not None
+            if rated or not row.short_summary:
+                row.short_summary = entry.short_summary
+            if rated or row.dev_brief is None:
                 row.dev_brief = derive_dev_brief(
                     title=row.title,
                     description=row.description or "",
-                    short_summary=short_summary,
+                    short_summary=row.short_summary,
+                    # The LLM over-reports "is_breaking"; trust it only on important releases
+                    stored={
+                        **entry.model_dump(exclude={"id", "short_summary", "is_breaking"}),
+                        "is_breaking": (
+                            entry.is_breaking
+                            and entry.dev_relevance == 3
+                            and row.source is not None
+                            and row.source.source_kind == "github_release"
+                        ),
+                    },
                     source_name=row.source.name if row.source else (row.author or ""),
                     source_kind=row.source.source_kind if row.source else ("youtube" if row.item_type == "video" else "blog"),
                     url=row.url,

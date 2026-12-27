@@ -47,8 +47,10 @@ class DevBriefOut(BaseModel):
     what_changed: str = ""
     how_to_use: str = ""
     is_breaking: bool = False
+    impact_label: str = ""
     install_cmd: str = ""
     stack_tags: list[str] = Field(default_factory=list)
+    dev_relevance: int | None = None  # 0 off-topic .. 3 act on it; None = not rated yet
 
 
 class FeedItemOut(BaseModel):
@@ -74,6 +76,7 @@ class FeedItemOut(BaseModel):
     is_seen: bool = False
     has_pubdate: bool = True
     hn_points: int | None = None
+    hn_comments: int | None = None
     trending_sources: int = 0
     cluster_size: int = 1
     published_at: datetime
@@ -138,6 +141,7 @@ class BatchSummaryItem(BaseModel):
     what_changed: str | None = Field(default=None, max_length=240)
     how_to_use: str | None = Field(default=None, max_length=240)
     is_breaking: bool = False
+    dev_relevance: int | None = Field(default=None, ge=0, le=3)
 
 
 class AskRequest(BaseModel):

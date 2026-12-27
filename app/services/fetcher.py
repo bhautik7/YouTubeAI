@@ -18,9 +18,10 @@ USER_AGENT = "YouTubeAI-Aggregator/1.0 (+https://github.com/youtubeai)"
 
 TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "Models": (
-        "openai", "gpt-4", "gpt-5", "chatgpt", "o1", "o3", "o4", "claude", "anthropic",
-        "sonnet", "opus", "gemini", "deepmind", "gemma", "llama", "deepseek", "qwen",
-        "mistral", "grok", "model", "weights", "multimodal", "sora", "veo",
+        "gpt", "o1", "o3", "o4", "claude", "sonnet", "opus", "haiku",
+        "gemini", "gemma", "llama", "deepseek", "qwen", "mistral", "grok",
+        "model release", "new model", "open weights", "weights", "multimodal",
+        "sora", "veo", "context window", "benchmark",
     ),
     "Agents": (
         "agent", "agentic", "mcp", "tool use", "workflow", "autonomous", "claude code",
@@ -44,35 +45,150 @@ TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
 
 INTEREST_TOPICS: tuple[str, ...] = ("Models", "Agents", "Engineering", "Research", "Systems")
 
-TECH_STACK_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "Python": ("python", "pip ", "uv ", "pydantic", "pytorch", "fastapi", "langchain", "litellm", "openai-python", "anthropic-sdk"),
-    "TypeScript": ("typescript", "javascript", "node", "npm ", "pnpm", "vercel ai", "ai sdk", "next.js", "nextjs", "react"),
-    "Coding Tools": ("cursor", "claude code", "codex", "copilot", "windsurf", "aider", "cline", "roo code", "continue.dev", "ide"),
-    "Agents & MCP": ("agent", "agentic", "mcp", "model context protocol", "tool use", "langgraph", "crewai", "workflow", "computer use"),
-    "Local LLMs": ("ollama", "llama.cpp", "vllm", "gguf", "mlx", "quantiz", "local llm", "open weights", "deepseek", "qwen", "llama"),
-    "RAG & Data": ("rag", "vector", "pgvector", "embedding", "retrieval", "qdrant", "pinecone", "rerank", "chunking"),
-    "Infra & GPU": ("cuda", "gpu", "triton", "tensorrt", "kubernetes", "docker", "serving", "latency", "throughput", "nvidia"),
+_STACK_REGEXES: dict[str, re.Pattern[str]] = {
+    "Python": re.compile(r"\b(python|pip|pytest|pydantic|pytorch|fastapi|langchain|langgraph|litellm|openai-python|anthropic-sdk|python-genai|ruff|mypy|uv)\b", re.IGNORECASE),
+    "TypeScript": re.compile(r"\b(typescript|javascript|node\.?js|npm|pnpm|vercel\s+ai|ai\s+sdk|next\.?js|react|deno|bun)\b", re.IGNORECASE),
+    "Coding Tools": re.compile(r"\b(cursor|claude\s+code|codex|copilot|windsurf|aider|cline|roo\s+code|continue\.dev|gemini\s+cli)\b", re.IGNORECASE),
+    "Agents & MCP": re.compile(r"\b(agent|agentic|mcp|model\s+context\s+protocol|tool\s+use|langgraph|crewai|computer\s+use)\b", re.IGNORECASE),
+    "Local LLMs": re.compile(r"\b(ollama|llama\.cpp|vllm|gguf|mlx|quantiz\w*|local\s+llm|open\s+weights|deepseek|qwen|llama\s+\d)\b", re.IGNORECASE),
+    "RAG & Data": re.compile(r"\b(rag|pgvector|vector\s+db|embedding|retrieval|qdrant|pinecone|rerank\w*|chunking)\b", re.IGNORECASE),
+    "Infra & GPU": re.compile(r"\b(cuda|gpu|triton|tensorrt|kubernetes|docker|serving|throughput|nvidia|inference\s+engine)\b", re.IGNORECASE),
 }
 
-TECH_STACK_OPTIONS: tuple[str, ...] = tuple(TECH_STACK_KEYWORDS.keys())
+TECH_STACK_OPTIONS: tuple[str, ...] = tuple(_STACK_REGEXES.keys())
 
 _BREAKING_RE = re.compile(
-    r"\b(breaking\s+change|breaking:|deprecated|deprecation|removed\s+support|migration\s+guide|end[\s-]of[\s-]life|sunset|incompatible)\b",
+    r"\b(breaking\s+change|breaking:|deprecated|deprecation|removed\s+support|migration\s+guide|end[\s-]of[\s-]life|sunset|incompatible|dropped\s+support)\b",
+    re.IGNORECASE,
+)
+_SECURITY_RE = re.compile(
+    r"\b(cve-\d{4}-\d+|ghsa-[a-z0-9-]+|security\s+(?:fix|patch|advisory)|vulnerability\s+(?:fix|patch|disclosure)|zero[\s-]day|remote\s+code\s+execution|\brce\b|\bxss\b|\bcsrf\b)\b",
+    re.IGNORECASE,
+)
+_NEW_MODEL_RE = re.compile(
+    r"\b(?:introducing|announcing|releasing|launches?|released|new\s+model|open\s+weights)\b.*\b(?:gpt[-\u2011\s]?\d|claude\s+(?:\d|opus|sonnet|haiku)|opus\s+\d|sonnet\s+\d|gemini\s+\d|llama\s+\d|deepseek[-\s]?[rv]\d|qwen\s*\d|mistral\s+\w+|grok\s+\d|o3|o4|gemma\s+\d)\b",
+    re.IGNORECASE,
+)
+_NON_MODEL_LAUNCH_RE = re.compile(
+    r"\b(for\s+financial\s+services|for\s+enterprise|for\s+government|framework|library|sdk|trainer|training\s+framework|agent-lightning|office|plugin|extension|partnership|deal|pricing\s+plan)\b",
+    re.IGNORECASE,
+)
+_PRICE_API_RE = re.compile(
+    r"\b(pricing|price\s+cut|cheaper|per\s+million\s+tokens|api\s+update|rate\s+limit|batch\s+api|context\s+caching)\b",
+    re.IGNORECASE,
+)
+_NOISY_RELEASE_RE = re.compile(
+    r"(?:^|\b)(?:trunk/|viable/|nightly|canary|snapshot|dev\d+|(?:[-._]|^)(?:alpha|beta|rc\d*|pre)\b|v?\d+\.\d+\.\d+(?:[-.]?(?:rc|alpha|beta|dev)\d*))|(?:^|\s)b\d{4,}\b",
+    re.IGNORECASE,
+)
+_MAJOR_SEMVER_RE = re.compile(r"\bv?([1-9]\d*)\.0\.0\b")
+_COMPANY_NEWS_RE = re.compile(
+    r"\b(office|headquarters|hiring|campus|lawsuit|funding|valuation|acquisition|board\s+of\s+directors|policy\s+paper|government\s+contract|chip\s+capacity|supply\s+chain|data\s+center\s+capacity|earnings|stock\s+price|tariff)\b",
+    re.IGNORECASE,
+)
+_HN_COMMENTS_RE = re.compile(r"#?\s*Comments:\s*(\d+)", re.IGNORECASE)
+_HN_BOILERPLATE_RE = re.compile(
+    r"(?:Article\s+URL:\s*\S+|Comments\s+URL:\s*\S+|Points:\s*\d+|#?\s*Comments:\s*\d+)",
     re.IGNORECASE,
 )
 
 
-def extract_stack_tags(title: str, description: str = "", source_name: str = "") -> list[str]:
-    haystack = f"{title} {description} {source_name}".lower()
+def strip_hn_boilerplate(text: str | None) -> str:
+    """Strip hnrss metadata ('Article URL: ... Comments URL: ... Points: 126 # Comments: 84') from text."""
+    if not text:
+        return ""
+    cleaned = _HN_BOILERPLATE_RE.sub("", text)
+    return _WS_RE.sub(" ", cleaned).strip()
+
+
+def extract_hn_comments(*texts: str | None) -> int | None:
+    """Extract Hacker News comment count ('# Comments: 84') from description text."""
+    for raw in texts:
+        if not raw:
+            continue
+        match = _HN_COMMENTS_RE.search(raw)
+        if match:
+            try:
+                return int(match.group(1))
+            except ValueError:
+                continue
+    return None
+
+
+def is_company_or_hardware_fluff(title: str, description: str = "") -> bool:
+    """Return True for business/office/chip-capacity/investment stories not actionable for most developers."""
+    t = title or ""
+    if _COMPANY_NEWS_RE.search(t):
+        return True
+    combined = f"{t} {description}"
+    if re.search(
+        r"\b(chip\s+capacity|wafer|fab\s+capacity|supply\s+chain|quarterly\s+earnings|export\s+controls?|billion\s+deal|data\s+center\s+(?:buildout|power|capacity)|foundry|tsmc\s+capacity)\b",
+        combined,
+        re.IGNORECASE,
+    ):
+        return True
+    if re.search(r"\bnvidia\b", t, re.IGNORECASE) and re.search(
+        r"\b(capacity|supply|chips?|orders?|demand|stock|shares|revenue|billion|tsmc|foundry|export|china)\b",
+        combined,
+        re.IGNORECASE,
+    ):
+        return True
+    return False
+
+
+def is_noisy_release(title: str, source_kind: str = "") -> bool:
+    """Return True for CI/nightly/pre-release/build-hash release tags (trunk/*, viable/*, alpha, rc, b13733)."""
+    t = (title or "").strip()
+    if not t:
+        return False
+    if source_kind and source_kind != "github_release":
+        return False
+    return bool(_NOISY_RELEASE_RE.search(t))
+
+
+def extract_stack_tags(title: str, description: str = "", source_name: str = "", tags: str = "") -> list[str]:
+    """Match tech stack strictly against title, tags, and source/repo name (never full body prose)."""
+    haystack = f"{title} {tags} {source_name}"
     matched: list[str] = []
-    for stack, keywords in TECH_STACK_KEYWORDS.items():
-        if any(kw in haystack for kw in keywords):
+    for stack, pattern in _STACK_REGEXES.items():
+        if pattern.search(haystack):
             matched.append(stack)
     return matched[:4]
 
 
-def detect_breaking_change(title: str, description: str = "") -> bool:
-    return bool(_BREAKING_RE.search(f"{title} {description}"))
+def detect_breaking_change(title: str, description: str = "", source_kind: str = "") -> bool:
+    combined = f"{title} {description}"
+    if _BREAKING_RE.search(combined):
+        return True
+    if source_kind == "github_release" and _MAJOR_SEMVER_RE.search(title or ""):
+        return True
+    return False
+
+
+def classify_impact_label(
+    title: str,
+    description: str = "",
+    source_kind: str = "",
+    is_breaking: bool = False,
+) -> str:
+    """Classify an item into a single crisp impact badge: BREAKING, SECURITY, NEW MODEL, PRICE / API, or ''."""
+    t = title or ""
+    body_for_checks = description if source_kind == "github_release" else ""
+    combined = f"{t} {body_for_checks}".strip()
+    if is_breaking or detect_breaking_change(t, body_for_checks, source_kind):
+        return "BREAKING"
+    is_model_launch = (
+        bool(_NEW_MODEL_RE.search(t))
+        and not bool(_COMPANY_NEWS_RE.search(t))
+        and not bool(_NON_MODEL_LAUNCH_RE.search(t))
+    )
+    if _SECURITY_RE.search(combined) and not is_model_launch:
+        return "SECURITY"
+    if is_model_launch:
+        return "NEW MODEL"
+    if _PRICE_API_RE.search(t):
+        return "PRICE / API"
+    return ""
 
 # Channels that cover broader tech/gaming/interviews and require an AI keyword match
 MIXED_TOPIC_SOURCES: set[str] = {
@@ -136,44 +252,8 @@ def topic_relevance_score(title: str, description: str, tags: str, selected_topi
     return score
 
 
-_TREND_STOPWORDS: set[str] = {
-    "the", "and", "for", "with", "that", "this", "from", "your", "into", "about",
-    "what", "when", "how", "why", "will", "just", "new", "more", "best", "using",
-    "build", "building", "explained", "guide", "tutorial", "update", "news", "video",
-    "models", "model", "system", "systems", "coding", "code", "open", "source",
-}
-
-_TREND_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-\.]{2,}", re.IGNORECASE)
-
-
-def detect_trending_sources(items: list[FeedItem]) -> dict[int, int]:
-    """Return {item_id: distinct_source_count} when 3+ distinct sources cover the same entity/release."""
-    token_sources: dict[str, set[int]] = {}
-    item_tokens: dict[int, set[str]] = {}
-
-    for item in items:
-        tokens = {
-            t.lower().strip(".-")
-            for t in _TREND_TOKEN_RE.findall(item.title or "")
-            if len(t.strip(".-")) >= 4 and t.lower().strip(".-") not in _TREND_STOPWORDS
-        }
-        item_tokens[item.id] = tokens
-        for tok in tokens:
-            token_sources.setdefault(tok, set()).add(item.source_id)
-
-    trending: dict[int, int] = {}
-    for item in items:
-        max_sources = 0
-        for tok in item_tokens.get(item.id, ()):
-            cnt = len(token_sources.get(tok, ()))
-            if cnt > max_sources:
-                max_sources = cnt
-        if max_sources >= 3:
-            trending[item.id] = max_sources
-    return trending
-
-
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_WP_FOOTER_RE = re.compile(r"\s*The post\s+.*?\s+appeared first on\s+.*$", re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
 
 
@@ -182,6 +262,7 @@ def clean_html_text(raw: str | None, max_len: int = 800) -> str:
         return ""
     text = _TAG_STRIP_RE.sub(" ", raw)
     text = html.unescape(text)
+    text = _WP_FOOTER_RE.sub("", text)
     text = _WS_RE.sub(" ", text).strip()
     if len(text) > max_len:
         return text[: max_len - 1].rstrip() + "…"
@@ -189,15 +270,21 @@ def clean_html_text(raw: str | None, max_len: int = 800) -> str:
 
 
 def detect_tags(title: str, description: str, category: str) -> str:
-    haystack = f"{title} {description} {category}".lower()
+    content_haystack = f"{title} {description}".lower()
+    is_company_news = bool(_COMPANY_NEWS_RE.search(title or ""))
     matched: list[str] = []
     for tag, keywords in TOPIC_KEYWORDS.items():
-        if any(kw in haystack for kw in keywords):
+        if tag == "Models" and is_company_news and not _NEW_MODEL_RE.search(title or ""):
+            continue
+        if any(kw in content_haystack for kw in keywords):
             matched.append(tag)
         if len(matched) >= 4:
             break
-    if not matched and category:
-        matched.append(category)
+    if not matched:
+        if is_company_news:
+            matched.append("Company")
+        elif category:
+            matched.append(category)
     return ",".join(matched)
 
 

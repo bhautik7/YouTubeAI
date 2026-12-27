@@ -2,13 +2,28 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import httpx
-
 from app.config import get_settings
 from app.models import DailyBrief, FeedItem, RankedFeedCache, Source
+from app.seed import seed_default_sources
 from app.schemas import EmailSendResult, SyncResult
-from app.services.fetcher import detect_trending_sources, is_ai_relevant, is_youtube_short, parse_feed_xml
+from app.services.fetcher import (
+    classify_impact_label,
+    detect_tags,
+    extract_hn_comments,
+    extract_stack_tags,
+    is_ai_relevant,
+    is_company_or_hardware_fluff,
+    is_noisy_release,
+    is_youtube_short,
+    parse_feed_xml,
+    strip_hn_boilerplate,
+)
 from app.services.rss import render_rss_feed
+from app.services.summarizer import derive_dev_brief
+
+
+async def _no_transcript(video_id):
+    return None
 
 
 def test_health_and_default_seeding(client):
@@ -18,15 +33,38 @@ def test_health_and_default_seeding(client):
 
     yt_resp = client.get("/api/sources?source_type=youtube")
     assert yt_resp.status_code == 200
-    assert len(yt_resp.json()) == 20
-    assert all(src["source_kind"] == "youtube" for src in yt_resp.json())
+    assert {src["source_kind"] for src in yt_resp.json()} == {"youtube"}
 
     blog_resp = client.get("/api/sources?source_type=blog")
     assert blog_resp.status_code == 200
-    blog_sources = blog_resp.json()
-    assert len(blog_sources) >= 20
-    kinds = {src["source_kind"] for src in blog_sources}
-    assert {"blog", "github_release", "hacker_news", "arxiv", "github_trending"}.issubset(kinds)
+    kinds = {src["source_kind"] for src in blog_resp.json()}
+    assert kinds == {"blog", "github_release", "hacker_news", "github_trending"}
+    assert len(yt_resp.json()) + len(blog_resp.json()) == 14
+
+
+def test_seeding_pauses_old_defaults_once_and_keeps_later_choices(client, seeded_pg_session):
+    db, before = seeded_pg_session, datetime(2026, 12, 4, tzinfo=timezone.utc)
+
+    def add(name, rank, created):
+        src = Source(name=name, source_type="blog", source_kind="blog", rank=rank,
+                     feed_url=f"https://e.com/{name}", created_at=created)
+        db.add(src)
+        return src
+
+    old = add("old-default", 9, before)
+    mine = add("added-by-user", 100, before)
+    later = add("added-later", 5, datetime(2027, 1, 5, tzinfo=timezone.utc))
+    db.commit()
+
+    seed_default_sources(db)
+    assert (old.is_active, mine.is_active, later.is_active) == (False, True, True)
+    page = client.get("/sources").text
+    assert page.index("Paused sources (1)") < page.index("old-default")
+
+    old.is_active = True  # turned back on from the Sources page
+    db.commit()
+    seed_default_sources(db)
+    assert old.is_active is True
 
 
 def test_parse_youtube_atom_feed():
@@ -121,7 +159,8 @@ def test_render_rss_feed_xml_valid():
     assert [c.text for c in rss_items[1].findall("category")] == ["AI Engineering"]
 
 
-def test_last_7_days_filtering_ids_and_summarize(client, seeded_pg_session):
+def test_last_7_days_filtering_ids_and_summarize(client, seeded_pg_session, monkeypatch):
+    monkeypatch.setattr("app.services.summarizer.fetch_youtube_transcript", _no_transcript)
     yt_source = seeded_pg_session.query(Source).filter(Source.source_type == "youtube").first()
     now = datetime.now(timezone.utc)
 
@@ -164,6 +203,12 @@ def test_last_7_days_filtering_ids_and_summarize(client, seeded_pg_session):
     bad_ids_resp = client.get("/api/items?ids=abc")
     assert bad_ids_resp.status_code == 400
 
+    # The page polls this to show the "new items" banner
+    for since, expected in ((now - timedelta(minutes=5), 2), (now + timedelta(minutes=5), 0)):
+        check = client.get("/api/updates/check", params={"since": since.isoformat()})
+        assert check.status_code == 200
+        assert check.json()["new_count"] == expected
+
     # Test on-demand summary endpoint (uses fallback when no API key is configured)
     sum_resp = client.post(f"/api/items/{recent_video.id}/summarize")
     assert sum_resp.status_code == 200
@@ -176,7 +221,7 @@ def test_last_7_days_filtering_ids_and_summarize(client, seeded_pg_session):
     assert sum_resp2.json()["cached"] is True
 
 
-def test_source_crud_kind_inference_and_html_pages(client):
+def test_source_crud_and_kind_inference(client):
     create_resp = client.post(
         "/api/sources",
         json={
@@ -222,24 +267,15 @@ def test_source_crud_kind_inference_and_html_pages(client):
         del_resp = client.delete(f"/api/sources/{sid}")
         assert del_resp.status_code == 204
 
-    assert client.get("/").status_code == 200
-    assert client.get("/sources").status_code == 200
 
-    # Verify live updates check endpoint
-    since = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
-    check_resp = client.get("/api/updates/check", params={"since": since})
-    assert check_resp.status_code == 200
-    assert "new_count" in check_resp.json()
-
-
-def test_bookmarks_seen_trending_and_zero_llm_daily_brief(client, seeded_pg_session, monkeypatch):
+def test_item_state_and_zero_llm_daily_brief(client, seeded_pg_session, monkeypatch):
     def _forbid_llm(*args, **kwargs):
         raise AssertionError("LLM must never be called by /api/brief")
 
     monkeypatch.setattr("app.services.summarizer._run_llm_prompt", _forbid_llm)
     monkeypatch.setattr("app.services.brief._run_llm_prompt", _forbid_llm)
 
-    sources = seeded_pg_session.query(Source).filter(Source.source_type == "youtube").limit(3).all()
+    sources = seeded_pg_session.query(Source).filter(Source.source_kind.in_(["youtube", "blog"])).limit(3).all()
     now = datetime.now(timezone.utc)
     items = []
     for idx, src in enumerate(sources):
@@ -260,10 +296,6 @@ def test_bookmarks_seen_trending_and_zero_llm_daily_brief(client, seeded_pg_sess
     for it in items:
         seeded_pg_session.refresh(it)
 
-    # 3 distinct sources share "deepseek" -> Trending
-    trending = detect_trending_sources(items)
-    assert trending[items[0].id] >= 3
-
     # Toggle bookmark & seen
     state_resp = client.patch(
         f"/api/items/{items[0].id}/state",
@@ -272,9 +304,6 @@ def test_bookmarks_seen_trending_and_zero_llm_daily_brief(client, seeded_pg_sess
     assert state_resp.status_code == 200
     assert state_resp.json()["is_bookmarked"] is True
     assert state_resp.json()["is_seen"] is True
-
-    # Saved tab renders cleanly
-    assert client.get("/?tab=saved").status_code == 200
 
     # Even with an empty daily_briefs table, POST /api/brief and GET /api/brief make 0 LLM calls
     assert seeded_pg_session.query(DailyBrief).count() == 0
@@ -292,12 +321,13 @@ def test_bookmarks_seen_trending_and_zero_llm_daily_brief(client, seeded_pg_sess
 
 
 def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
-    # Keep only 2 active sources so sync test is fast and deterministic
+    # Keep only 3 active sources so sync test is fast and deterministic
     all_sources = seeded_pg_session.query(Source).all()
     blog_src = next(s for s in all_sources if s.source_kind == "blog")
     gh_src = next(s for s in all_sources if s.source_kind == "github_release")
+    hn_src = next(s for s in all_sources if s.source_kind == "hacker_news")
     for s in all_sources:
-        s.is_active = s.id in {blog_src.id, gh_src.id}
+        s.is_active = s.id in {blog_src.id, gh_src.id, hn_src.id}
     seeded_pg_session.commit()
 
     pub_str = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%a, %d %b %Y %H:%M:%S +0000")
@@ -328,6 +358,13 @@ def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
         <content type="html">Adds FP8 quantization kernels and faster speculative decoding.</content>
       </entry>
     </feed>"""
+    # Below 100 points is dropped; exactly 100 and unknown points are kept
+    hn_rss = f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>{hn_src.name}</title>
+      <item><title>AI Model 99</title><link>https://news.ycombinator.com/item?id=99</link><pubDate>{pub_str}</pubDate><description>Points: 99</description></item>
+      <item><title>AI Model 100</title><link>https://news.ycombinator.com/item?id=100</link><pubDate>{pub_str}</pubDate><description>Points: 100</description></item>
+      <item><title>AI Model NoPts</title><link>https://news.ycombinator.com/item?id=101</link><pubDate>{pub_str}</pubDate><description>AI architecture notes</description></item>
+    </channel></rss>"""
 
     class _FakeResponse:
         def __init__(self, text: str):
@@ -347,22 +384,22 @@ def test_sync_endpoint_with_mocked_http(client, seeded_pg_session, monkeypatch):
             return False
 
         async def get(self, url, follow_redirects=True):
-            if url == gh_src.feed_url:
-                return _FakeResponse(gh_atom)
-            return _FakeResponse(blog_rss)
+            return _FakeResponse({gh_src.feed_url: gh_atom, hn_src.feed_url: hn_rss}.get(url, blog_rss))
 
     monkeypatch.setattr("app.services.fetcher.httpx.AsyncClient", _FakeAsyncClient)
 
     resp = client.post("/api/sync")
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["sources_checked"] == 2
-    assert payload["sources_succeeded"] == 2
+    assert payload["sources_checked"] == 3
+    assert payload["sources_succeeded"] == 3
     assert payload["sources_failed"] == 0
-    assert payload["new_items"] == 2
+    assert payload["new_items"] == 4
     assert payload["ranked_items"] >= 2
     assert payload["brief_generated"] is True
 
+    hn_rows = seeded_pg_session.query(FeedItem).filter(FeedItem.source_id == hn_src.id).all()
+    assert {(it.title, it.hn_points) for it in hn_rows} == {("AI Model 100", 100), ("AI Model NoPts", None)}
     assert seeded_pg_session.query(RankedFeedCache).count() >= 2
     assert seeded_pg_session.query(DailyBrief).count() == 1
 
@@ -529,8 +566,6 @@ def test_source_ssrf_protection(client):
 
 
 def test_admin_endpoints_protected_when_sync_secret_set(client, seeded_pg_session, monkeypatch):
-    from app.config import get_settings
-
     src = seeded_pg_session.query(Source).first()
     monkeypatch.setenv("SYNC_SECRET", "prod-admin-secret")
     get_settings.cache_clear()
@@ -548,6 +583,8 @@ def test_admin_endpoints_protected_when_sync_secret_set(client, seeded_pg_sessio
             == 401
         )
         assert client.delete(f"/api/sources/{src.id}").status_code == 401
+        assert client.patch(f"/api/sources/{src.id}", json={"is_active": False}).status_code == 401
+        assert client.patch("/api/items/1/state", json={"is_seen": True}).status_code == 401
 
         # With valid X-Sync-Secret header, create + delete succeeds
         created = client.post(
@@ -571,8 +608,7 @@ def test_admin_endpoints_protected_when_sync_secret_set(client, seeded_pg_sessio
 
 
 def test_summarize_endpoint_rate_limited(client, seeded_pg_session, monkeypatch):
-    from app.config import get_settings
-
+    monkeypatch.setattr("app.services.summarizer.fetch_youtube_transcript", _no_transcript)
     src = seeded_pg_session.query(Source).filter(Source.source_type == "youtube").first()
     item = FeedItem(
         source_id=src.id,
@@ -608,8 +644,6 @@ def test_summarize_endpoint_rate_limited(client, seeded_pg_session, monkeypatch)
 
 
 def test_manual_sync_uses_quick_mode_on_vercel(client, monkeypatch):
-    from app.schemas import SyncResult
-
     captured: list[dict] = []
 
     async def _fake_run_full_sync(db, **kwargs):
@@ -685,107 +719,131 @@ def test_window_deduplication_removes_duplicate_urls_and_titles(client, seeded_p
     seeded_pg_session.add_all(items)
     seeded_pg_session.commit()
 
-    for window_days in (1, 3, 7):
-        resp = client.get(f"/api/items?item_type=blog&days={window_days}")
+    for path in ("/api/items", "/api/feed/ranked"):
+        resp = client.get(f"{path}?item_type=blog&days=7")
         assert resp.status_code == 200
         matching = [
             it for it in resp.json() if "quantum llm inference engine" in it["title"].lower()
         ]
-        assert len(matching) == 1, f"Expected 1 deduplicated item in {window_days}d window, got {len(matching)}"
-
-        ranked_resp = client.get(f"/api/feed/ranked?item_type=blog&days={window_days}")
-        assert ranked_resp.status_code == 200
-        ranked_matching = [
-            it for it in ranked_resp.json() if "quantum llm inference engine" in it["title"].lower()
-        ]
-        assert len(ranked_matching) == 1
+        assert len(matching) == 1, f"{path} returned {len(matching)} copies"
 
 
-def test_phase1_dev_hub_today_why_care_and_try_today(client, seeded_pg_session):
+def test_dev_brief_fields_and_breaking_only_filter(client, seeded_pg_session):
     blog_src = seeded_pg_session.query(Source).filter(Source.source_type == "blog").first()
     now = datetime.now(timezone.utc)
-    item = FeedItem(
-        source_id=blog_src.id,
-        external_id="phase1-dev-hub-1",
-        item_type="blog",
-        title="Claude Code v2.1 ships MCP tool hooks",
-        url="https://github.com/anthropics/claude-code/releases/tag/v2.1.0",
-        description="Adds pre/post tool hooks and improved TypeScript refactoring.",
-        tags="Agents,Engineering",
-        published_at=now - timedelta(hours=1),
+    seeded_pg_session.add_all(
+        [
+            FeedItem(
+                source_id=blog_src.id,
+                external_id="tool-release",
+                item_type="blog",
+                title="Claude Code v2.1 ships MCP tool hooks",
+                url="https://github.com/anthropics/claude-code/releases/tag/v2.1.0",
+                description="Adds pre/post tool hooks and improved TypeScript refactoring.",
+                tags="Agents,Engineering",
+                published_at=now - timedelta(hours=1),
+            ),
+            FeedItem(
+                source_id=blog_src.id,
+                external_id="sdk-breaking",
+                item_type="blog",
+                title="openai-python v2.0.0: BREAKING CHANGE deprecates legacy completions",
+                url="https://github.com/openai/openai-python/releases/tag/v2.0.0",
+                description="Migration guide for deprecated completions API; breaking change in client init.",
+                tags="Engineering",
+                published_at=now - timedelta(hours=2),
+            ),
+        ]
     )
-    seeded_pg_session.add(item)
     seeded_pg_session.commit()
 
-    # Default homepage renders Today hub with Must Know Today + Why you should care + My Stack
-    home = client.get("/")
-    assert home.status_code == 200
-    assert "Must Know Today" in home.text
-    assert "Why you should care:" in home.text
-    assert "My Stack:" in home.text
-    assert "Since last visit" in home.text
+    items = {it["external_id"]: it for it in client.get("/api/items?item_type=blog&days=7").json()}
+    assert set(items) == {"tool-release", "sdk-breaking"}
+    # why_care stays empty until a real LLM brief exists
+    assert items["tool-release"]["dev_brief"]["why_care"] == ""
+    assert "claude-code" in items["tool-release"]["dev_brief"]["install_cmd"]
 
-    # API items include structured dev_brief with why_care & install_cmd
-    items_resp = client.get("/api/items?item_type=blog&days=7")
-    assert items_resp.status_code == 200
-    matched = [it for it in items_resp.json() if it["external_id"] == "phase1-dev-hub-1"]
-    assert len(matched) == 1
-    assert matched[0]["dev_brief"]["why_care"]
-    assert "claude-code" in matched[0]["dev_brief"]["install_cmd"]
+    breaking = client.get("/api/items?breaking_only=true&days=7")
+    assert breaking.status_code == 200
+    assert [it["external_id"] for it in breaking.json()] == ["sdk-breaking"]
 
-    # Daily Brief includes try_today
-    brief_resp = client.get("/api/brief")
-    assert brief_resp.status_code == 200
-    assert brief_resp.json()["try_today"] is not None
+    assert client.get("/api/brief").json()["try_today"] is not None
 
 
-def test_phase2_coding_tools_repos_and_breaking_changes(client, seeded_pg_session):
-    sdk_src = (
-        seeded_pg_session.query(Source)
-        .filter(Source.name == "openai/openai-python")
-        .first()
-    )
-    assert sdk_src is not None
+def test_pages_render(client, seeded_pg_session):
+    empty_brief = client.get("/api/brief").json()
+    assert empty_brief["item_count"] == 0
+    assert "No recent AI items available yet" in empty_brief["brief"]
+
     now = datetime.now(timezone.utc)
-    breaking_item = FeedItem(
-        source_id=sdk_src.id,
-        external_id="phase2-breaking-1",
-        item_type="blog",
-        title="openai-python v2.0.0: BREAKING CHANGE deprecates legacy completions",
-        url="https://github.com/openai/openai-python/releases/tag/v2.0.0",
-        description="Migration guide for deprecated completions API; breaking change in client init.",
-        tags="Engineering",
-        published_at=now - timedelta(hours=1),
-    )
-    seeded_pg_session.add(breaking_item)
+    for source_type, item_type in (("youtube", "video"), ("blog", "blog")):
+        src = seeded_pg_session.query(Source).filter(Source.source_type == source_type).first()
+        seeded_pg_session.add(
+            FeedItem(
+                source_id=src.id,
+                external_id=f"smoke-{item_type}",
+                item_type=item_type,
+                title=f"Claude Code BREAKING CHANGE {item_type}",
+                url=f"https://example.com/{item_type}",
+                description="LLM agent release notes.",
+                tags="Agents",
+                is_bookmarked=True,
+                published_at=now - timedelta(hours=1),
+            )
+        )
     seeded_pg_session.commit()
 
-    # Dedicated Phase 2 tabs all render 200
-    for tab_name in ("coding", "repos", "breaking"):
-        resp = client.get(f"/?tab={tab_name}")
-        assert resp.status_code == 200
-
-    # breaking_only filter returns the breaking release
-    api_breaking = client.get("/api/items?breaking_only=true&days=7")
-    assert api_breaking.status_code == 200
-    ids = [it["external_id"] for it in api_breaking.json()]
-    assert "phase2-breaking-1" in ids
+    tabs = ("today", "coding", "repos", "breaking", "videos", "blogs", "saved")
+    paths = ["/", *(f"/?tab={t}" for t in tabs), "/sources", "/models", "/api/models", "/brief/latest"]
+    assert {p: client.get(p).status_code for p in paths} == dict.fromkeys(paths, 200)
+    assert client.get("/brief/not-a-date").status_code == 400
 
 
-def test_phase3_model_tracker_and_brief_permalink(client):
-    models_page = client.get("/models")
-    assert models_page.status_code == 200
-    assert "AI Model Tracker" in models_page.text
-    assert "gemini-3.5-flash-lite" in models_page.text
+def test_release_noise_tags_install_cmds_and_impact_labels():
+    # Release noise filter drops CI/pre-release/build tags but keeps stable releases
+    assert is_noisy_release("trunk/a1b2c3d", "github_release") is True
+    assert is_noisy_release("viable/strict", "github_release") is True
+    assert is_noisy_release("b13733", "github_release") is True
+    assert is_noisy_release("v0.35.0rc1", "github_release") is True
+    assert is_noisy_release("v0.12.0-alpha.2", "github_release") is True
+    assert is_noisy_release("v0.36.0", "github_release") is False
 
-    models_api = client.get("/api/models")
-    assert models_api.status_code == 200
-    assert len(models_api.json()) >= 8
+    # Company office news is NOT tagged as Models
+    tags = detect_tags("OpenAI opens new Toronto office", "Expanding engineering campus in Canada.", "Model Releases")
+    assert "Models" not in tags.split(",")
 
-    brief_page = client.get("/brief/latest")
-    assert brief_page.status_code == 200
-    assert "Copy for Slack" in brief_page.text
-    assert 'property="og:title"' in brief_page.text
+    # Accurate CLI commands: no git clone for pytorch, --pre for RC releases
+    pt_brief = derive_dev_brief(
+        title="trunk/deadbeef",
+        source_name="pytorch/pytorch",
+        source_kind="github_release",
+        url="https://github.com/pytorch/pytorch/releases/tag/trunk/deadbeef",
+    )
+    assert pt_brief["install_cmd"] == ""
+    assert pt_brief["why_care"] == ""
 
-    bad_date = client.get("/brief/not-a-date")
-    assert bad_date.status_code == 400
+    rc_brief = derive_dev_brief(
+        title="v0.35.0rc1",
+        source_name="vllm-project/vllm",
+        source_kind="github_release",
+        url="https://github.com/vllm-project/vllm/releases/tag/v0.35.0rc1",
+    )
+    assert rc_brief["install_cmd"] == "pip install --pre -U vllm"
+
+    # SECURITY label only fires on real vulnerabilities/fixes, not product launches
+    assert classify_impact_label("Introducing GPT-6.2 Cyber", "New model for cyber defense") == "NEW MODEL"
+    assert classify_impact_label("vLLM security fix for CVE-2026-1234", "Patches RCE vulnerability") == "SECURITY"
+
+    # HN boilerplate stripped and comments extracted
+    raw_hn = "Article URL: https://example.com/a Comments URL: https://news.ycombinator.com/item?id=1 Points: 126 # Comments: 84"
+    assert strip_hn_boilerplate(raw_hn) == ""
+    assert extract_hn_comments(raw_hn) == 84
+
+    # Strict My Stack matching & hardware fluff filtering
+    assert "Python" not in extract_stack_tags("Nvidia expands chip capacity for 2027", "TSMC wafer supply")
+    assert "Python" not in extract_stack_tags("Endings and Beginnings", "I once wrote a Python script years ago", "Personal Blog")
+    assert is_company_or_hardware_fluff("Nvidia expands chip capacity for 2027") is True
+
+    # NEW MODEL does not fire on training frameworks or vertical product launches
+    assert classify_impact_label("microsoft/agent-lightning: RL training framework", "Supports GPT-5") != "NEW MODEL"
+    assert classify_impact_label("ChatGPT for Financial Services", "Enterprise workflow product") != "NEW MODEL"

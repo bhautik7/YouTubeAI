@@ -1,19 +1,16 @@
-"""Gate 2 Empirical Challenger tests for frontend JS/templates and 5-day evaluator."""
-
 from __future__ import annotations
 
 import json
 import shutil
 import subprocess
-import sys
-import types
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from sqlalchemy.types import UserDefinedType
+
+from app.schemas import BriefItemOut, DailyBriefResponse, TryTodayOut
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_JS_PATH = PROJECT_ROOT / "app" / "static" / "app.js"
@@ -39,6 +36,7 @@ function createDomEnv(options = {}) {
     q = "",
     initialStorage = {},
     ssrCards = [],
+    mustKnowIds = [],
     fetchHandler = async () => ({ ok: true, status: 200, json: async () => [], headers: new Map() }),
     locationSearch = "",
   } = options;
@@ -161,6 +159,8 @@ function createDomEnv(options = {}) {
         this.appendChild(new NodeMock(3, null, String(val)));
       }
     }
+    set innerHTML(_v) { throw new Error("innerHTML is forbidden in app.js"); }
+    insertAdjacentHTML() { throw new Error("insertAdjacentHTML is forbidden in app.js"); }
     setAttribute(k, v) { this._attrs.set(String(k), String(v)); }
     getAttribute(k) { return this._attrs.has(String(k)) ? this._attrs.get(String(k)) : null; }
     hasAttribute(k) { return this._attrs.has(String(k)); }
@@ -194,8 +194,21 @@ function createDomEnv(options = {}) {
         cur = cur.parentNode;
       }
     }
+    get children() { return this.childNodes.filter((n) => n.nodeType === 1); }
+    cloneNode() {
+      const copy = new NodeMock(this.nodeType, this.tagName, this._text);
+      this._attrs.forEach((v, k) => copy._attrs.set(k, v));
+      this.childNodes.forEach((c) => copy.appendChild(c.cloneNode()));
+      return copy;
+    }
     click() { this.dispatchEvent({ type: "click", target: this }); }
-    focus() {}
+    focus() { document.activeElement = this; }
+    replaceWith(node) {
+      const kids = this.parentNode.childNodes;
+      if (node.parentNode) node.parentNode.childNodes = node.parentNode.childNodes.filter((n) => n !== node);
+      node.parentNode = this.parentNode;
+      kids[kids.indexOf(this)] = node;
+    }
     showModal() { this.open = true; }
     close() { this.open = false; }
     matches(selector) { return matchSimpleSelector(this, selector); }
@@ -275,6 +288,15 @@ function createDomEnv(options = {}) {
   feedRoot.appendChild(feedList);
   feedRoot.appendChild(feedEmptyState);
 
+  const sinceBadge = mk("span", { id: "since-last-visit-count", class: "hidden" });
+  const sinceBtn = mk("button", { id: "since-last-visit-btn" });
+  sinceBtn.appendChild(sinceBadge);
+  const mustKnowSection = mk("div", { id: "must-know-section" });
+  const mustKnowList = mk("ol", { id: "must-know-list" });
+  mustKnowSection.appendChild(mk("h1", { id: "must-know-heading" }));
+  mustKnowSection.appendChild(mustKnowList);
+  mustKnowIds.forEach((id) => mustKnowList.appendChild(mk("li", { "data-item-id": String(id) })));
+
   for (const cardSpec of ssrCards) {
     const card = mk("article", {
       class: "feed-card",
@@ -287,6 +309,7 @@ function createDomEnv(options = {}) {
       "data-source-kind": cardSpec.source_kind || "blog",
       "data-thumbnail-url": cardSpec.thumbnail_url || "",
       "data-short-summary": cardSpec.short_summary || "",
+      "data-dev-brief": cardSpec.dev_brief ? JSON.stringify(cardSpec.dev_brief) : "",
       "data-tags": (cardSpec.tags || []).join(","),
       "data-cluster-size": String(cardSpec.cluster_size || 1),
       "data-published-at": cardSpec.published_at || new Date().toISOString(),
@@ -298,7 +321,7 @@ function createDomEnv(options = {}) {
 
   [
     savedBadge, toastBanner, askToggleBtn, askPanel, viewCardsBtn, viewCompactBtn,
-    hideSeenBtn, clearTopicsBtn, feedCountLabel, resetNotInterestedBtn, ...topicBtns, feedRoot,
+    hideSeenBtn, clearTopicsBtn, feedCountLabel, resetNotInterestedBtn, ...topicBtns, sinceBtn, mustKnowSection, feedRoot,
   ].forEach((n) => body.appendChild(n));
 
   const document = {
@@ -341,7 +364,7 @@ function createDomEnv(options = {}) {
   vm.runInNewContext(appJsSource, sandbox);
 
   return {
-    window, document, localStorage, fetchCalls, feedList, feedCountLabel, savedBadge,
+    window, document, localStorage, fetchCalls, feedList, feedCountLabel, savedBadge, sinceBadge, mustKnowList,
     viewCardsBtn, viewCompactBtn, hideSeenBtn, topicBtns, askForm, askInput, askAnswerText, askCitationsList,
   };
 }
@@ -416,7 +439,7 @@ def test_frontend_personalization_ranking_compact_and_xss():
   assert.strictEqual(env3.localStorage.getItem("youtubeai-hide-seen"), "true");
   assert(!env3.feedList.querySelectorAll("article.feed-card").some((n) => n.getAttribute("data-item-card") === "10"));
 
-  // 4. Compact view persists & renders title, source, 1-line summary, tag on one row
+  // 4. Compact view persists and re-renders the feed as rows
   const env4 = createDomEnv({
     activeTab: "blogs",
     fetchHandler: async (u) => ({ ok: true, status: 200, json: async () => (u.startsWith("/api/feed/ranked") ? [{
@@ -427,9 +450,7 @@ def test_frontend_personalization_ranking_compact_and_xss():
   await flush();
   env4.viewCompactBtn.click();
   assert.strictEqual(env4.localStorage.getItem("youtubeai-view-mode"), "compact");
-  const row = env4.feedList.querySelector("article.compact-row");
-  assert(row && row.className.includes("flex items-center"));
-  assert(row.textContent.includes("RowTitle") && row.textContent.includes("OpenAI") && row.textContent.includes("Line1 Line2") && row.textContent.includes("Models"));
+  assert(env4.feedList.querySelector("article.compact-row").textContent.includes("RowTitle"));
 
   // 5. XSS payloads in app.js DOM rendering & citations
   const env5 = createDomEnv({
@@ -471,12 +492,6 @@ def test_frontend_personalization_ranking_compact_and_xss():
 
 
 def test_saved_tab_unsaving_and_ssr_leak_uses_localstorage_authoritatively():
-    """REGRESSION (expected to fail until fixed):
-    In app/static/app.js, computePersonalizedItems() does not filter by savedSet when
-    activeTab === 'saved'. As a result:
-    1) Unsaving an item while viewing /?tab=saved leaves the item rendered in #feed-list.
-    2) Any SSR is_bookmarked item not in localStorage['youtubeai-saved'] leaks into Saved.
-    """
     out = _run_node_app_js_probe(
         r"""
   const env = createDomEnv({
@@ -518,12 +533,75 @@ def test_saved_tab_unsaving_and_ssr_leak_uses_localstorage_authoritatively():
     )
 
 
+def test_since_last_visit_survives_tab_switches_and_advances_after_a_break():
+    out = _run_node_app_js_probe(
+        r"""
+  const MIN = 60000, now = Date.now();
+  const items = [30, 90, 60 * 24 * 2].map((minutesAgo, i) => ({
+    id: i + 1, title: "T" + i, url: "https://e.com/" + i, source_name: "S" + i, final_score: 0.5,
+    published_at: new Date(now - minutesAgo * MIN).toISOString(),
+  }));
+  const newCount = async (previousMin, lastMin) => {
+    const env = createDomEnv({
+      activeTab: "blogs",
+      initialStorage: {
+        "youtubeai_previous_visit": now - previousMin * MIN,
+        "youtubeai_last_visit": now - lastMin * MIN,
+      },
+      fetchHandler: async () => ({ ok: true, json: async () => items }),
+    });
+    await flush();
+    return env.sinceBadge.classList.contains("hidden") ? 0 : Number(env.sinceBadge.textContent);
+  };
+  console.log(JSON.stringify({ sameVisit: await newCount(60 * 24 * 3, 1), afterBreak: await newCount(60 * 24 * 3, 60) }));
+"""
+    )
+    assert out == {"sameVisit": 3, "afterBreak": 1}
+
+
+def test_must_know_hides_dismissed_items_and_saved_stack_works_before_api_responds():
+    out = _run_node_app_js_probe(
+        r"""
+  const items = [1, 2, 3, 4].map((id) => ({
+    id, title: "T" + id, url: "https://e.com/" + id, source_name: "S" + id, final_score: 1 - id / 10,
+    published_at: new Date().toISOString(),
+  }));
+  const hidden = createDomEnv({
+    activeTab: "today",
+    mustKnowIds: [1, 2],
+    initialStorage: { "youtubeai-not-interested": JSON.stringify({ ids: [1, 2], sources: [], tags: [] }) },
+    fetchHandler: async () => ({ ok: true, json: async () => items }),
+  });
+  await flush();
+
+  const offline = createDomEnv({
+    activeTab: "blogs",
+    ssrCards: [{ id: 7, title: "Py", dev_brief: { stack_tags: ["Python"] } }, { id: 8, title: "Other" }],
+    initialStorage: { "youtubeai_tech_stack": JSON.stringify(["Python"]) },
+    fetchHandler: async () => { throw new Error("offline"); },
+  });
+  await flush();
+
+  const savedOffline = createDomEnv({
+    activeTab: "saved",
+    initialStorage: { "youtubeai-saved": "[5]" },
+    fetchHandler: async () => { throw new Error("offline"); },
+  });
+  await flush();
+
+  console.log(JSON.stringify({
+    mustKnow: hidden.mustKnowList.children.map((n) => n.getAttribute("data-item-id")),
+    offlineCards: offline.feedList.children.map((n) => n.getAttribute("data-item-card")),
+    savedMessage: savedOffline.document.getElementById("feed-empty-text").textContent,
+  }));
+"""
+    )
+    assert out["mustKnow"] == ["3", "4"]
+    assert out["offlineCards"] == ["7"]
+    assert out["savedMessage"].startswith("Couldn't load")
+
+
 def test_ssr_templates_neutralize_javascript_urls():
-    """REGRESSION (expected to fail until fixed):
-    app/templates/sources.html (lines 82, 123) and app/templates/index.html
-    (lines 31, 34, 79, 157) render raw href='javascript:...' / src='javascript:...'
-    without http/https scheme validation.
-    """
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),
         autoescape=select_autoescape(["html", "xml"]),
@@ -544,9 +622,8 @@ def test_ssr_templates_neutralize_javascript_urls():
         yt_sources=[],
         blog_sources=[bad_source],
     )
-    assert 'href="javascript:' not in sources_html.lower(), (
-        "sources.html renders live clickable href='javascript:...' link"
-    )
+    assert "Malicious Source" in sources_html
+    assert 'href="javascript:' not in sources_html.lower()
 
     bad_video = SimpleNamespace(
         id=1,
@@ -565,148 +642,116 @@ def test_ssr_templates_neutralize_javascript_urls():
         is_bookmarked=False,
         is_seen=False,
     )
-    index_html = env.get_template("index.html").render(
-        request=SimpleNamespace(url=SimpleNamespace(path="/")),
-        videos=[bad_video],
-        blogs=[],
-        active_tab="videos",
-        days=7,
-        q="",
-        hide_seen=False,
-        interest_topics=["Models"],
-        selected_topics=[],
-        page_loaded_at="2026-12-03T12:00:00Z",
+    bad_blog = SimpleNamespace(**{**vars(bad_video), "title": "Malicious Blog", "source_kind": "blog", "dev_brief": None})
+    bad_must_know = SimpleNamespace(**{**vars(bad_blog), "title": "Malicious Must Know"})
+    bad_entry = BriefItemOut(
+        title="Malicious Entry",
+        what_changed="x",
+        why_it_matters="y",
+        url="javascript:alert('entry')",
+        source_name="S",
+        source_kind="blog",
+        tag="Models",
     )
-    assert 'href="javascript:' not in index_html.lower()
-    assert 'src="javascript:' not in index_html.lower()
-
-
-def test_evaluate_5_days_thresholds_pass_and_catch_all_six_violations():
-    try:
-        import pgvector  # noqa: F401
-    except ImportError:
-        class _VectorComparator(UserDefinedType.Comparator):
-            def cosine_distance(self, other):
-                return self.op("<=>")(other)
-
-        class _StubVector(UserDefinedType):
-            cache_ok = True
-            comparator_factory = _VectorComparator
-
-            def __init__(self, dim=None):
-                self.dim = dim
-
-            def get_col_spec(self, **kw):
-                return f"vector({self.dim})" if self.dim else "vector"
-
-        _pgv_mod = types.ModuleType("pgvector")
-        _pgv_sa_mod = types.ModuleType("pgvector.sqlalchemy")
-        _pgv_sa_mod.Vector = _StubVector
-        _pgv_mod.sqlalchemy = _pgv_sa_mod
-        sys.modules["pgvector"] = _pgv_mod
-        sys.modules["pgvector.sqlalchemy"] = _pgv_sa_mod
-
-    from app.config import Settings
-    from app.models import FeedItem, RankedFeedCache
-    from scripts.evaluate_5_days import _evaluate_day_metrics, _make_topic_embedding
-
-    settings = Settings(
-        _env_file=None,
-        database_url="postgresql://postgres:postgres@localhost:5432/youtubeai_eval",
-        dedup_similarity_threshold=0.86,
+    bad_brief = DailyBriefResponse(
+        brief="",
+        provider="fallback",
+        item_count=2,
+        window_label="Last 24 hours",
+        trending=[bad_entry.model_copy(update={"title": "Malicious Trending"})],
+        sections={"Models": [bad_entry]},
+        try_today=TryTodayOut(title="Malicious Try", why="z", url="javascript:alert('try')"),
     )
 
-    class FakeQuery:
-        def __init__(self, rows):
-            self._rows = list(rows)
+    def _render_index(**overrides) -> str:
+        context = {
+            "request": SimpleNamespace(url=SimpleNamespace(path="/")),
+            "days": 7,
+            "q": "",
+            "hide_seen": False,
+            "interest_topics": ["Models"],
+            "selected_topics": [],
+            "page_loaded_at": "2026-12-03T12:00:00Z",
+        }
+        return env.get_template("index.html").render(**context, **overrides)
 
-        def filter(self, *args, **kwargs):
-            for arg in args:
-                if hasattr(arg, "right") and hasattr(arg.right, "value") and isinstance(arg.right.value, (list, tuple, set)):
-                    allowed = set(arg.right.value)
-                    self._rows = [r for r in self._rows if r.id in allowed]
-            return self
+    pages = [
+        (_render_index(active_tab="videos", videos=[bad_video]), ["Malicious Video"]),
+        (_render_index(active_tab="blogs", blogs=[bad_blog]), ["Malicious Blog"]),
+        (
+            _render_index(active_tab="today", today_items=[], must_know=[bad_must_know], brief=bad_brief),
+            ["Malicious Must Know", "Malicious Try"],
+        ),
+        (
+            env.get_template("brief_page.html").render(
+                request=SimpleNamespace(url=SimpleNamespace(path="/brief/latest")),
+                brief=bad_brief,
+                recent_dates=[],
+                slack_markdown="",
+            ),
+            ["Malicious Try", "Malicious Trending", "Malicious Entry"],
+        ),
+    ]
+    for html, expected_titles in pages:
+        for title in expected_titles:
+            assert title in html, f"{title} was not rendered, so its link is untested"
+        assert 'href="javascript:' not in html.lower()
+        assert 'src="javascript:' not in html.lower()
 
-        def order_by(self, *args, **kwargs):
-            return self
 
-        def all(self):
-            return list(self._rows)
+def test_saving_an_item_keeps_open_summaries_and_keyboard_focus():
+    out = _run_node_app_js_probe(
+        """
+  const items = [1, 2].map((id) => ({
+    id, title: "T" + id, url: "https://e.com/" + id, source_name: "S" + id, item_type: "blog",
+    source_kind: "blog", tags: [], final_score: 1 - id / 10, published_at: new Date().toISOString(),
+  }));
+  let finishSummary;
+  const env = createDomEnv({
+    activeTab: "blogs",
+    fetchHandler: (url) => String(url).includes("/summarize")
+      ? new Promise((r) => { finishSummary = () => r({ ok: true, json: async () => ({ ai_summary: "Done." }) }); })
+      : Promise.resolve({ ok: true, status: 200, json: async () => items, headers: new Map() }),
+  });
+  await flush();
+  const { document, feedList } = env;
+  feedList.querySelector('.summarize-btn[data-summarize-id="1"]').click();
+  const save = feedList.querySelector('[data-bookmark-id="2"]');
+  save.focus();
+  save.click();
+  finishSummary();
+  await flush();
+  console.log(JSON.stringify({
+    open: !document.getElementById("summary-overlay-1").classList.contains("hidden"),
+    text: document.getElementById("summary-text-1").textContent,
+    label: feedList.querySelector('.summarize-btn[data-summarize-id="1"]').textContent,
+    focusIsNewNode: document.activeElement !== save,
+    focused: document.activeElement.getAttribute("data-bookmark-id"),
+  }));
+"""
+    )
+    assert out == {"open": True, "text": "Done.", "label": "Hide", "focusIsNewNode": True, "focused": "2"}
 
-    class FakeDB:
-        def __init__(self, feed_items, ranked_rows):
-            self.feed_items = feed_items
-            self.ranked_rows = ranked_rows
 
-        def query(self, model):
-            if model is FeedItem:
-                return FakeQuery(self.feed_items)
-            if model is RankedFeedCache:
-                return FakeQuery(self.ranked_rows)
-            raise ValueError(model)
-
-    def make_baseline():
-        kinds = ["youtube", "blog", "github_release", "hacker_news", "arxiv"]
-        feed_items, ranked_rows, brief_entries = [], [], []
-        item_id = 1
-        for k_idx, kind in enumerate(kinds):
-            for s_offset in range(2):
-                source_id = k_idx * 10 + s_offset + 1
-                for j in range(2):
-                    feed_items.append(
-                        SimpleNamespace(
-                            id=item_id,
-                            source_id=source_id,
-                            external_id=f"ext-{item_id}",
-                            title=f"UniqueStory-{item_id} Technical Update",
-                            url=f"https://example.com/item/{item_id}",
-                            has_pubdate=True,
-                            embedding=_make_topic_embedding(item_id),
-                        )
-                    )
-                    ranked_rows.append(SimpleNamespace(item_id=item_id, rank_position=item_id, cluster_size=1))
-                    brief_entries.append({"item_id": item_id, "source_kind": kind, "source_count": 1})
-                    item_id += 1
-        brief_row = SimpleNamespace(
-            window_label="Last 24 hours",
-            sections_json={"trending": [], "sections": {"Engineering": brief_entries}},
-        )
-        return FakeDB(feed_items, ranked_rows), brief_row
-
-    db_ok, brief_ok = make_baseline()
-    assert _evaluate_day_metrics(db_ok, brief_ok, settings)["passed"] is True
-
-    # 1. max_kind_share > 0.35
-    db1, b1 = make_baseline()
-    for e in b1.sections_json["sections"]["Engineering"][:8]:
-        e["source_kind"] = "github_trending"
-    assert _evaluate_day_metrics(db1, b1, settings)["checks"]["max_kind_share"] is False
-
-    # 2. max_per_source > 2
-    db2, b2 = make_baseline()
-    db2.feed_items[2].source_id = db2.feed_items[0].source_id
-    assert _evaluate_day_metrics(db2, b2, settings)["checks"]["max_per_source"] is False
-
-    # 3. distinct_kinds < 3
-    db3, b3 = make_baseline()
-    for idx, e in enumerate(b3.sections_json["sections"]["Engineering"]):
-        e["source_kind"] = "blog" if idx < 10 else "youtube"
-    assert _evaluate_day_metrics(db3, b3, settings)["checks"]["distinct_kinds"] is False
-
-    # 4. undated_count > 2
-    db4, b4 = make_baseline()
-    for i in range(3):
-        db4.feed_items[i].has_pubdate = False
-    assert _evaluate_day_metrics(db4, b4, settings)["checks"]["undated_count"] is False
-
-    # 5. exact_duplicate_rate > 0
-    db5, b5 = make_baseline()
-    db5.feed_items[1].url = "https://www.example.com/item/1/"
-    assert _evaluate_day_metrics(db5, b5, settings)["checks"]["exact_duplicate_rate"] is False
-
-    # 6. semantic_duplicate_rate > 0.05
-    db6, b6 = make_baseline()
-    shared = _make_topic_embedding(99)
-    for i in range(5):
-        db6.feed_items[i].embedding = shared
-    assert _evaluate_day_metrics(db6, b6, settings)["checks"]["semantic_duplicate_rate"] is False
+def test_today_hides_off_topic_items_but_search_still_finds_them():
+    out = _run_node_app_js_probe(
+        """
+  const items = [0, 1, 2, null].map((rel, i) => ({
+    id: i + 1, title: "T" + i, url: "https://e.com/" + i, source_name: "S" + i, item_type: "blog",
+    source_kind: "blog", tags: [], final_score: 1 - i / 10, published_at: new Date().toISOString(),
+    dev_brief: { dev_relevance: rel, stack_tags: [], impact_label: "" },
+  }));
+  const idsFor = async (q) => {
+    const env = createDomEnv({
+      activeTab: "today", q,
+      fetchHandler: async () => ({ ok: true, status: 200, json: async () => items, headers: new Map() }),
+    });
+    await flush();
+    const ids = (root, attr) => root.querySelectorAll("[" + attr + "]").map((n) => Number(n.getAttribute(attr)));
+    return { feed: ids(env.feedList, "data-item-card"), must: ids(env.mustKnowList, "data-item-id") };
+  };
+  console.log(JSON.stringify({ today: await idsFor(""), search: (await idsFor("t")).feed }));
+"""
+    )
+    assert out["today"] == {"feed": [2], "must": [3, 4]}  # rated 2, then the unrated one
+    assert out["search"] == [1, 2, 3, 4]

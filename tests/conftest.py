@@ -1,11 +1,11 @@
 import os
-import sys
-import types
 from urllib.parse import urlparse, urlunparse
 
+import psycopg
 import pytest
+from fastapi.testclient import TestClient
+from psycopg import sql
 from sqlalchemy import text
-from sqlalchemy.types import UserDefinedType
 
 DEFAULT_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5433/youtubeai_test"
 
@@ -23,37 +23,6 @@ os.environ["RESEND_API_KEY"] = ""
 os.environ["SYNC_SECRET"] = ""
 os.environ["CRON_SECRET"] = ""
 os.environ["ASK_RATE_LIMIT_PER_HOUR"] = "10"
-
-# Install a minimal Vector stub ONLY if pgvector is not installed in the current venv,
-# so pure-Python unit tests can run while Postgres integration tests still check real pgvector and skip.
-try:
-    import pgvector  # noqa: F401
-    from pgvector.sqlalchemy import Vector  # noqa: F401
-
-    HAS_REAL_PGVECTOR = True
-except ImportError:
-    HAS_REAL_PGVECTOR = False
-
-    class _VectorComparator(UserDefinedType.Comparator):
-        def cosine_distance(self, other):
-            return self.op("<=>")(other)
-
-    class _StubVector(UserDefinedType):
-        cache_ok = True
-        comparator_factory = _VectorComparator
-
-        def __init__(self, dim: int | None = None):
-            self.dim = dim
-
-        def get_col_spec(self, **kw) -> str:
-            return f"vector({self.dim})" if self.dim else "vector"
-
-    _pgv_mod = types.ModuleType("pgvector")
-    _pgv_sa_mod = types.ModuleType("pgvector.sqlalchemy")
-    _pgv_sa_mod.Vector = _StubVector
-    _pgv_mod.sqlalchemy = _pgv_sa_mod
-    sys.modules["pgvector"] = _pgv_mod
-    sys.modules["pgvector.sqlalchemy"] = _pgv_sa_mod
 
 from app.config import get_settings  # noqa: E402
 
@@ -80,23 +49,9 @@ def _to_psycopg_dsn(url: str) -> str:
 
 
 def _ensure_postgres_test_db() -> tuple[bool, str]:
-    """Ensure pgvector package + live Postgres + youtubeai_test DB + schema are ready."""
+    """Ensure live Postgres + youtubeai_test DB + schema are ready."""
     global _PG_CHECK_CACHE
     if _PG_CHECK_CACHE is not None:
-        return _PG_CHECK_CACHE
-
-    if not HAS_REAL_PGVECTOR:
-        _PG_CHECK_CACHE = (
-            False,
-            "pgvector Python package is not installed; skipping Postgres integration test.",
-        )
-        return _PG_CHECK_CACHE
-
-    try:
-        import psycopg
-        from psycopg import sql
-    except ImportError as exc:
-        _PG_CHECK_CACHE = (False, f"psycopg unavailable: {exc}")
         return _PG_CHECK_CACHE
 
     dsn = _to_psycopg_dsn(_test_db_url)
@@ -139,9 +94,11 @@ def _ensure_postgres_test_db() -> tuple[bool, str]:
 
 @pytest.fixture()
 def pg_session():
-    """Provide an isolated Postgres session on youtubeai_test, skipping honestly if unreachable."""
+    """Provide an isolated Postgres session on youtubeai_test, skipping if unreachable (failing in CI)."""
     available, reason = _ensure_postgres_test_db()
     if not available:
+        if os.environ.get("CI"):
+            pytest.fail(reason)
         pytest.skip(reason)
 
     db = SessionLocal()
@@ -170,15 +127,7 @@ def seeded_pg_session(pg_session):
 @pytest.fixture()
 def client(seeded_pg_session):
     """FastAPI TestClient backed by the isolated youtubeai_test Postgres session."""
-    from fastapi.testclient import TestClient
-
-    def _override_get_db():
-        try:
-            yield seeded_pg_session
-        finally:
-            pass
-
-    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_db] = lambda: seeded_pg_session
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()

@@ -6,7 +6,7 @@ YouTubeAI collects AI news for developers in one ranked feed. It removes duplica
 
 ## Features
 
-- **One feed, many sources:** 20 YouTube channels, AI blogs, arXiv, GitHub releases, Hacker News and GitHub Trending.
+- **One feed, many sources:** 14 hand-picked sources: lab news, Simon Willison, Copilot and Claude Code updates, OpenAI and Anthropic SDK releases, Hacker News, GitHub Trending and two YouTube channels. Add more on the Sources page.
 - **Ranking:** scores each item by age, source, engagement and how many sources cover the story.
 - **Duplicate removal:** groups similar stories with embeddings.
 - **Daily brief:** a balanced summary by topic, on the web or by email.
@@ -17,7 +17,7 @@ YouTubeAI collects AI news for developers in one ranked feed. It removes duplica
 
 ```mermaid
 flowchart LR
-    sources[YouTube, blogs, arXiv, GitHub, Hacker News] --> sync[Sync job]
+    sources[YouTube, blogs, GitHub, Hacker News] --> sync[Sync job]
     sync --> ai[Summaries and embeddings]
     ai --> db[(PostgreSQL + pgvector)]
     db --> rank[Rank and remove duplicates]
@@ -29,7 +29,7 @@ flowchart LR
     ask --> web
 ```
 
-The sync job runs each hour on a normal server. In production, GitHub Actions runs it each day at 13:00 UTC.
+The sync job runs each hour on a normal server. In production, GitHub Actions runs it every 6 hours (01:00, 07:00, 13:00, 19:00 UTC) and sends the email at 13:00.
 
 ## Tech stack
 
@@ -101,10 +101,9 @@ The full list is at `http://localhost:8000/docs`.
 ```bash
 docker compose up -d db
 pytest
-python scripts/evaluate_5_days.py    # offline check of ranking and the daily brief
 ```
 
-The suite has 47 tests. The evaluation uses made-up feed data and makes no network calls to AI providers. CI runs both.
+Tests use a separate `youtubeai_test` database and make no network calls. CI runs the same suite.
 
 ## Deployment
 

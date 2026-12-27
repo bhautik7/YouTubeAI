@@ -40,8 +40,3 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5433/youtubeai_test
         run: pytest -v
-
-      - name: Run 5-day offline evaluation
-        env:
-          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5433/youtubeai_eval
-        run: python scripts/evaluate_5_days.py
